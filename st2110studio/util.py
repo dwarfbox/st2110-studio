@@ -95,6 +95,7 @@ def list_interfaces():
             "ipv4": ipv4[0] if ipv4 else None,
             "prefixlen": next((a["prefixlen"] for a in d.get("addr_info", []) if a.get("family") == "inet"), 24),
             "mac": d.get("address", "00:00:00:00:00:00"),
+            "master": d.get("master"),         # bond/bridge this port is enslaved to
             "up": "UP" in d.get("flags", []),
             "phc": os.path.isdir(f"/sys/class/net/{name}/device/ptp"),
         })
@@ -131,13 +132,31 @@ def missing_software_ts(name):
     return [c for c in SOFTWARE_TS_CAPS if c not in caps]
 
 
+def ip_interface(name):
+    """The interface carrying IP for `name`: itself if it has an IPv4 address, else the bond or
+    bridge it is enslaved to (e.g. eth2 -> bond0 -> br0 on Unraid), else `name` unchanged.
+    NMOS endpoints, mDNS and multicast need the address; a bonded/bridged port has none."""
+    by_name = {i["name"]: i for i in list_interfaces()}
+    cur = name
+    for _ in range(4):
+        info = by_name.get(cur)
+        if not info:
+            break
+        if info["ipv4"]:
+            return cur
+        if not info.get("master"):
+            break
+        cur = info["master"]
+    return name
+
+
 def default_interface():
     rc, out, _ = run(["ip", "-j", "route", "show", "default"])
     if rc == 0:
         try:
             routes = json.loads(out)
             if routes:
-                return routes[0]["dev"]
+                return ip_interface(routes[0]["dev"])
         except (ValueError, KeyError):
             pass
     ifs = [i for i in list_interfaces() if i["up"] and i["ipv4"]]

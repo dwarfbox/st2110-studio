@@ -16,7 +16,7 @@ from .anc import AncReceiver, AncSender, RATES
 from .ptp import PtpManager
 from .rtpstats import RtpMonitor
 from .sdp import build_anc_sdp, build_audio_sdp, build_video_sdp, parse_sdp
-from .util import interface_info, new_id, nmos_version, suggest_multicast
+from .util import interface_info, ip_interface, new_id, nmos_version, suggest_multicast
 from .media import formats as vf
 
 log = logging.getLogger("engine")
@@ -127,6 +127,7 @@ class Engine:
             g = MediaGroup(d)
             self.groups[g.id] = g
         self._save_timer = None
+        self._iface_note = None
         self.streams = {}
         self.lock = threading.RLock()
         self.listeners = []        # callables(event: str, stream_id or None)
@@ -140,7 +141,13 @@ class Engine:
     # ------------------------------------------------------------ lifecycle
     @property
     def iface(self):
-        return interface_info(self.cfg["interface"])
+        """The configured interface, or the bond/bridge holding its IP address if it has none."""
+        name = ip_interface(self.cfg["interface"])
+        if name != self.cfg["interface"] and name != self._iface_note:
+            self._iface_note = name
+            log.warning("%s has no IPv4 address; using %s (the bond/bridge it belongs to)",
+                        self.cfg["interface"], name)
+        return interface_info(name)
 
     def start(self):
         if self.audio:
