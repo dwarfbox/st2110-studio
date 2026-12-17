@@ -13,6 +13,9 @@ A reconcile loop keeps the links in place when streams restart.
 Audio senders found through NMOS (the Query API) are offered as inputs too ("nmos-…"), until
 something here receives them. Routing one of their channels creates a local receiver for that
 sender, connects it with the sender's SDP, and routes from the receiver ("rx-…") instead.
+Likewise audio receivers found through NMOS are offered as outputs ("nmos-out-…"): routing to
+one creates a local sender, connects the remote receiver to it over IS-05, and routes to the
+sender ("tx-…"). A remote receiver already fed by one of our senders shows as that sender.
 """
 import copy
 import hashlib
@@ -27,6 +30,7 @@ BASE = "/x-nmos/channelmapping/v1.0"
 LOCAL_IN, LOCAL_OUT = "local-in", "local-out"
 HW_IN, HW_OUT, HW_MON = "hw-in-", "hw-out-", "hw-mon-"
 NMOS_IN = "nmos-"
+NMOS_OUT = "nmos-out-"
 DISCOVER_EVERY = 5          # seconds between Query API polls
 API_LABEL = {"alsa": "sound card", "bluez5": "Bluetooth", "jack": "JACK"}
 
@@ -55,6 +59,7 @@ class ChannelMapper:
         self.query_url = None         # callable -> Query API URL or None (set by Studio)
         self.own_node_id = None
         self.remote = {}              # nmos input id -> discovered sender info
+        self.remote_out = {}          # nmos output id -> discovered receiver info
         self._discover_lock = threading.Lock()
 
     # ------------------------------------------------------------ io model
@@ -133,6 +138,86 @@ class ChannelMapper:
                 "channels": len(labels), "labels": labels}
         self.remote = found
 
+        outs = {}
+        for rcv in snap["receivers"].values():
+            if rcv["id"] in own or rcv.get("format") != "urn:x-nmos:format:audio":
+                continue
+            dev = snap["devices"].get(rcv.get("device_id")) or {}
+            if self.own_node_id and dev.get("node_id") == self.own_node_id:
+                continue
+            types = [t.lower() for t in rcv.get("caps", {}).get("media_types", [])]
+            if types and not {"audio/l24", "audio/l16"} & set(types):
+                continue
+            api = Controller.connection_api(snap, rcv.get("device_id"))
+            if not api:
+                continue
+            sub = rcv.get("subscription") or {}
+            fed_by = sub.get("sender_id") if sub.get("active") else None
+            n = self._receiver_channels(rcv, snap, sources)
+            node = Controller.node_label(snap, rcv.get("device_id"))
+            outs[NMOS_OUT + self._short(rcv["id"])] = {
+                "receiver_id": rcv["id"], "name": f"{node} · {rcv['label']}", "node": node,
+                "label": rcv["label"], "api": api, "fed_by": fed_by, "channels": n}
+        self.remote_out = outs
+
+    @staticmethod
+    def _receiver_channels(rcv, snap, sources):
+        """Channels to offer for a remote receiver: its advertised channel_count cap, else what it
+        currently receives, else 2."""
+        best = 0
+        for cs in rcv.get("caps", {}).get("constraint_sets", []):
+            c = cs.get("urn:x-nmos:cap:format:channel_count") or {}
+            best = max([best, int(c.get("maximum", 0) or 0)] + [int(x) for x in c.get("enum", []) if isinstance(x, int)])
+        if not best:
+            sub = rcv.get("subscription") or {}
+            snd = snap["senders"].get(sub.get("sender_id") or "")
+            flow = snap["flows"].get((snd or {}).get("flow_id") or "") or {}
+            best = len((sources.get(flow.get("source_id")) or {}).get("channels") or [])
+        return max(1, min(8, best or 2))
+
+    def _remote_outputs(self):
+        ours = {s.id for s in self.engine.list("sender", "audio")}
+        res = {}
+        for oid, r in list(self.remote_out.items()):
+            if r["fed_by"] in ours:
+                continue        # already fed by one of our senders ("tx-…")
+            n = r["channels"]
+            res[oid] = {"name": r["name"], "description": f"ST 2110-30 receiver on {r['node']} (NMOS) · "
+                                                          "route a channel to send to it",
+                        "source_id": None, "node": None,
+                        "channels": [f"CH{i + 1}" for i in range(n)], "ports": [f"CH{i + 1}" for i in range(n)],
+                        "remote": True, "receiver_id": r["receiver_id"]}
+        return res
+
+    def _materialize_out(self, oid):
+        """Send to a discovered receiver: create a local sender and connect the receiver to it (IS-05).
+        Returns the sender's output id."""
+        r = self.remote_out.get(oid)
+        if not r:
+            raise HttpError(400, f"Unknown output {oid}")
+        ours = {s.id: s for s in self.engine.list("sender", "audio")}
+        if r["fed_by"] in ours:
+            return f"tx-{self._short(r['fed_by'])}"
+        from .nmos_node import http_json
+        s = self.engine.add_sender("audio", f"to {r['name']}", channels=r["channels"])
+        body = {"sender_id": s.id, "master_enable": True, "activation": {"mode": "activate_immediate"},
+                "transport_file": {"data": self.engine.sender_sdp(s.id), "type": "application/sdp"}}
+        try:
+            code, resp = http_json("PATCH", f"{r['api']}/single/receivers/{r['receiver_id']}/staged", body)
+        except Exception as e:  # noqa: BLE001
+            code, resp = 0, str(e)
+        if code not in (200, 202):
+            self.engine.remove(s.id)
+            raise HttpError(502, f"{r['name']} refused the connection ({code}): {resp}")
+        r["fed_by"] = s.id
+        new = f"tx-{self._short(s.id)}"
+        with self.lock:
+            pos = self.cfg.data.get("graph_positions", {})
+            if oid in pos:
+                pos[new] = pos[oid]
+        log.info("sending to %s for channel mapping (sender %s)", r["name"], s.id)
+        return new
+
     def _materialize(self, iid):
         """Receive a discovered sender locally; returns the new (or existing) receiver's input id."""
         r = self.remote.get(iid)
@@ -209,6 +294,7 @@ class ChannelMapper:
             res[LOCAL_OUT] = {"name": "System default output", "description": self._dev_desc(dev),
                               "source_id": None, "node": dev, "channels": [_chan_label(x) for x in p], "ports": p}
         res.update(self._hardware("out", ports))
+        res.update(self._remote_outputs())
         return res
 
     def active_map(self):
@@ -224,11 +310,22 @@ class ChannelMapper:
     def apply_action(self, action):
         """action: {output_id: {"chan": {"input": id|None, "channel_index": n|None}}}"""
         outs, ins = self.outputs(), self.inputs()
+        # a discovered receiver with nothing routed to it needs nothing done
+        action = {oid: chans for oid, chans in action.items()
+                  if not (oid.startswith(NMOS_OUT) and not any(r.get("input") for r in chans.values()))}
         remote = {ref.get("input") for chans in action.values() for ref in chans.values()
                   if str(ref.get("input") or "").startswith(NMOS_IN)}
-        if remote:
-            for oid, chans in action.items():      # validate before creating any receiver
-                if oid not in outs:
+        remote_out = {oid for oid in action if oid.startswith(NMOS_OUT)}
+        if remote or remote_out:
+            for oid, chans in action.items():      # validate before creating any stream
+                if oid in remote_out:
+                    r = self.remote_out.get(oid)
+                    if not r:
+                        raise HttpError(400, f"Unknown output {oid}")
+                    for ch in chans:
+                        if not ch.isdigit() or int(ch) >= r["channels"]:
+                            raise HttpError(400, f"Output {oid} has no channel {ch}")
+                elif oid not in outs:
                     raise HttpError(400, f"Unknown output {oid}")
                 for ch, ref in chans.items():
                     inp, idx = ref.get("input"), ref.get("channel_index")
@@ -236,10 +333,15 @@ class ChannelMapper:
                                           or not 0 <= idx < self.remote[inp]["channels"]):
                         raise HttpError(400, f"Input {inp} has no channel {idx}")
             swap = {iid: self._materialize(iid) for iid in remote}
-            action = {oid: {ch: dict(ref, input=swap.get(ref.get("input"), ref.get("input")))
-                            for ch, ref in chans.items()} for oid, chans in action.items()}
+            oswap = {oid: self._materialize_out(oid) for oid in remote_out}
+            merged = {}
+            for oid, chans in action.items():
+                tgt = merged.setdefault(oswap.get(oid, oid), {})
+                for ch, ref in chans.items():
+                    tgt[ch] = dict(ref, input=swap.get(ref.get("input"), ref.get("input")))
+            action = merged
             self.engine.audio._ports_cache = (0, None)
-            ins = self.inputs()
+            outs, ins = self.outputs(), self.inputs()
         for oid, chans in action.items():
             if oid not in outs:
                 raise HttpError(400, f"Unknown output {oid}")

@@ -8,7 +8,8 @@ from .graph import RoutingGraph
 
 GRAPH_HELP = ("Drag from an input channel (left: receivers, local input, and dashed teal: audio senders found "
               "through NMOS, which are received automatically when you route them) to an output channel "
-              "(right: senders, local output) to route it. Each output channel takes one input, so a new wire replaces the old one. "
+              "(right: senders, local output, and dashed teal: receivers found through NMOS, which get a sender of "
+              "their own when you route to them) to route it. Each output channel takes one input, so a new wire replaces the old one. "
               "Double-click a wire or select it and press Delete to disconnect. Right-click a node to route or "
               "clear all its channels. Ctrl+wheel zooms, middle-drag pans. Changes apply immediately.")
 LIST_HELP = ("IS-08 channel mapping. Each output channel takes one input channel. Inputs are ST 2110 receivers "
