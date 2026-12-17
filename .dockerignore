@@ -4,3 +4,4 @@
 **/*.pyc
 system
 *.md
+!THIRD_PARTY_NOTICES.md

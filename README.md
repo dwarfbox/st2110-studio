@@ -133,3 +133,8 @@ the link speed (`/sys/class/net/*/speed`) next to each choice and warns when a s
 * No NMOS security (IS-10/BCP-003, HTTPS). Use on a trusted media network.
 * IS-04 v1.3 only.
 * Not yet checked against the AMWA NMOS Testing Tool or third-party controllers.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Third-party software, the Docker image's contents and where to get
+their source code are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

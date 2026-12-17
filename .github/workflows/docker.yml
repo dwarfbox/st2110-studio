@@ -55,6 +55,11 @@ jobs:
           assert st["player"]["state"] == "playing", st
           urllib.request.urlopen(B.replace("/x-st2110/media/v1", "/ui"), timeout=5)
           PY
+          # decoders for common files are there without the "ugly" plugins
+          docker exec smoke gst-inspect-1.0 mpg123audiodec avdec_h264 avdec_aac qtdemux matroskademux flacdec >/dev/null
+          # license notices ship in the image
+          docker exec smoke test -f /app/LICENSE -a -f /app/THIRD_PARTY_NOTICES.md -a -f /usr/share/doc/linuxptp/copyright
+          docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.licenses" }}' st2110-studio:test | grep -qx MIT
           docker logs smoke 2>&1 | tail -20
           docker rm -f smoke
 
