@@ -1,6 +1,6 @@
 """Routing graph: the IS-08 channel map drawn as nodes and wires.
 
-Inputs (ST 2110 receivers and the local audio input) sit on the left with one port per channel
+Inputs (ST 2110 receivers, audio senders other NMOS nodes advertise, and local audio inputs) sit on the left with one port per channel
 on their right edge. Outputs (ST 2110 senders and the local audio output) sit on the right with
 one port per channel on their left edge. Drag from a port to a port to route that channel. Each
 output channel takes exactly one input channel, so a new wire into an output replaces the old one.
@@ -28,6 +28,7 @@ KIND_COLORS = {
     "tx": QColor(76, 154, 42),       # ST 2110 senders (network out)
     "local": QColor(120, 128, 134),  # system default input/output
     "hw": QColor(142, 84, 176),      # hardware devices: sound cards, USB interfaces, Bluetooth
+    "nmos": QColor(32, 150, 160),    # senders found through NMOS, not received here yet
 }
 WIRE = QColor(240, 138, 36)
 WIRE_HOT = QColor(255, 200, 40)
@@ -42,6 +43,8 @@ def _kind(io_id):
         return "tx"
     if io_id.startswith(("hw-in-", "hw-out-", "hw-mon-")):
         return "hw"
+    if io_id.startswith("nmos-"):
+        return "nmos"
     return "local"
 
 
@@ -98,7 +101,8 @@ class Node(QGraphicsRectItem):
         self.setZValue(1)
         pal = graph.palette()
         self.setBrush(QBrush(pal.base().color()))
-        self.setPen(QPen(KIND_COLORS[self.kind].darker(140), 1.5))
+        self.setPen(QPen(KIND_COLORS[self.kind].darker(140), 1.5,
+                         Qt.DashLine if self.kind == "nmos" else Qt.SolidLine))
 
         head = QGraphicsRectItem(0, 0, NODE_W, HEADER_H, self)
         head.setBrush(QBrush(KIND_COLORS[self.kind]))

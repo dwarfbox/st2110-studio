@@ -53,6 +53,9 @@ class Studio:
         self.node = NmosNode(self.engine, self.cfg, port)
         self.is05 = ConnectionApi(self.engine)
         self.is08 = None if server else ChannelMapper(self.engine, self.cfg)
+        if self.is08:
+            self.is08.query_url = self.query_url
+            self.is08.own_node_id = self.node.node_id
         self.media = MediaApi(self)
         self.registry = Registry(lambda: self.node.host, port) if self.cfg["node"]["registry_enabled"] else None
         # Registry/query routes go first so /x-nmos/query/... isn't shadowed

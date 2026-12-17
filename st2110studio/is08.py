@@ -9,6 +9,10 @@ Every hardware playback device is also offered as an input through its monitor p
 Hardware devices get ids derived from their PipeWire node name ("hw-in-…" / "hw-out-…"), so the
 same device keeps its id (and its routes) across restarts and re-plugging.
 A reconcile loop keeps the links in place when streams restart.
+
+Audio senders found through NMOS (the Query API) are offered as inputs too ("nmos-…"), until
+something here receives them. Routing one of their channels creates a local receiver for that
+sender, connects it with the sender's SDP, and routes from the receiver ("rx-…") instead.
 """
 import copy
 import hashlib
@@ -22,6 +26,8 @@ log = logging.getLogger("is08")
 BASE = "/x-nmos/channelmapping/v1.0"
 LOCAL_IN, LOCAL_OUT = "local-in", "local-out"
 HW_IN, HW_OUT, HW_MON = "hw-in-", "hw-out-", "hw-mon-"
+NMOS_IN = "nmos-"
+DISCOVER_EVERY = 5          # seconds between Query API polls
 API_LABEL = {"alsa": "sound card", "bluez5": "Bluetooth", "jack": "JACK"}
 
 
@@ -46,6 +52,10 @@ class ChannelMapper:
         self.activations = {}         # activation id -> {activation, action, timer}
         self.last_activation = {"mode": None, "requested_time": None, "activation_time": None}
         self._stop = threading.Event()
+        self.query_url = None         # callable -> Query API URL or None (set by Studio)
+        self.own_node_id = None
+        self.remote = {}              # nmos input id -> discovered sender info
+        self._discover_lock = threading.Lock()
 
     # ------------------------------------------------------------ io model
     @staticmethod
@@ -69,7 +79,85 @@ class ChannelMapper:
                              "parent": {"type": None, "id": None},
                              "node": dev, "channels": [_chan_label(x) for x in p], "ports": p}
         res.update(self._hardware("in", ports))
+        res.update(self._remote_inputs())
         return res
+
+    # ------------------------------------------------------------ NMOS-discovered senders
+    def _remote_inputs(self):
+        received = {s.d.get("sender_id") for s in self.engine.list("receiver", "audio")}
+        res = {}
+        for iid, r in list(self.remote.items()):
+            if r["sender_id"] in received:
+                continue        # already here as a receiver ("rx-…")
+            n = r["channels"]
+            res[iid] = {"name": r["name"], "description": f"ST 2110-30 sender on {r['node']} (NMOS) · "
+                                                          "route a channel to receive it",
+                        "parent": {"type": None, "id": None}, "node": None,
+                        "channels": r["labels"], "ports": [f"CH{i + 1}" for i in range(n)],
+                        "remote": True, "sender_id": r["sender_id"]}
+        return res
+
+    def discover(self):
+        """Refresh the list of audio senders other nodes advertise (blocking; run off the UI thread)."""
+        url = self.query_url() if self.query_url else None
+        if not url:
+            self.remote = {}
+            return
+        from .controller import Controller
+        c = Controller(url)
+        with self._discover_lock:
+            snap = c.snapshot()
+            sources = {x["id"]: x for x in c._q("sources")}
+        own = {s.id for s in self.engine.streams.values()}
+        found = {}
+        for snd in snap["senders"].values():
+            if snd["id"] in own or not snd.get("manifest_href"):
+                continue
+            dev = snap["devices"].get(snd.get("device_id")) or {}
+            if self.own_node_id and dev.get("node_id") == self.own_node_id:
+                continue
+            flow = snap["flows"].get(snd.get("flow_id")) or {}
+            if flow.get("format") != "urn:x-nmos:format:audio" or \
+                    flow.get("media_type", "").lower() not in ("audio/l24", "audio/l16"):
+                continue
+            if flow.get("sample_rate", {}).get("numerator", 48000) != 48000:
+                continue
+            chans = (sources.get(flow.get("source_id")) or {}).get("channels") or []
+            labels = [c.get("label") or f"CH{i + 1}" for i, c in enumerate(chans)] or ["CH1", "CH2"]
+            if not 1 <= len(labels) <= 8:
+                continue
+            node = Controller.node_label(snap, snd.get("device_id"))
+            found[NMOS_IN + self._short(snd["id"])] = {
+                "sender_id": snd["id"], "name": f"{node} · {snd['label']}", "node": node,
+                "label": snd["label"], "manifest_href": snd["manifest_href"],
+                "channels": len(labels), "labels": labels}
+        self.remote = found
+
+    def _materialize(self, iid):
+        """Receive a discovered sender locally; returns the new (or existing) receiver's input id."""
+        r = self.remote.get(iid)
+        if not r:
+            raise HttpError(400, f"Unknown input {iid}")
+        for s in self.engine.list("receiver", "audio"):
+            if s.d.get("sender_id") == r["sender_id"]:
+                return f"rx-{self._short(s.id)}"
+        from .nmos_node import http_json
+        code, sdp = http_json("GET", r["manifest_href"])
+        if code != 200 or not isinstance(sdp, str):
+            raise HttpError(502, f"Could not fetch the SDP of {r['name']} ({code})")
+        s = self.engine.add_receiver("audio", r["name"], channels=r["channels"])
+        try:
+            self.engine.connect_receiver(s.id, sdp, sender_id=r["sender_id"])
+        except ValueError as e:
+            self.engine.remove(s.id)
+            raise HttpError(400, f"Can't receive {r['name']}: {e}")
+        new = f"rx-{self._short(s.id)}"
+        with self.lock:            # keep the node where the user placed it in the graph
+            pos = self.cfg.data.get("graph_positions", {})
+            if iid in pos:
+                pos[new] = pos[iid]
+        log.info("receiving %s for channel mapping (receiver %s)", r["name"], s.id)
+        return new
 
     def _dev_desc(self, node):
         d = self.engine.audio.devices().get(node)
@@ -136,6 +224,22 @@ class ChannelMapper:
     def apply_action(self, action):
         """action: {output_id: {"chan": {"input": id|None, "channel_index": n|None}}}"""
         outs, ins = self.outputs(), self.inputs()
+        remote = {ref.get("input") for chans in action.values() for ref in chans.values()
+                  if str(ref.get("input") or "").startswith(NMOS_IN)}
+        if remote:
+            for oid, chans in action.items():      # validate before creating any receiver
+                if oid not in outs:
+                    raise HttpError(400, f"Unknown output {oid}")
+                for ch, ref in chans.items():
+                    inp, idx = ref.get("input"), ref.get("channel_index")
+                    if inp in remote and (inp not in self.remote or not isinstance(idx, int)
+                                          or not 0 <= idx < self.remote[inp]["channels"]):
+                        raise HttpError(400, f"Input {inp} has no channel {idx}")
+            swap = {iid: self._materialize(iid) for iid in remote}
+            action = {oid: {ch: dict(ref, input=swap.get(ref.get("input"), ref.get("input")))
+                            for ch, ref in chans.items()} for oid, chans in action.items()}
+            self.engine.audio._ports_cache = (0, None)
+            ins = self.inputs()
         for oid, chans in action.items():
             if oid not in outs:
                 raise HttpError(400, f"Unknown output {oid}")
@@ -197,6 +301,16 @@ class ChannelMapper:
                     self.reconcile()
                 except Exception:  # noqa: BLE001
                     log.exception("reconcile failed")
+
+        def discover_loop():
+            while True:
+                try:
+                    self.discover()
+                except Exception as e:  # noqa: BLE001
+                    log.debug("NMOS discovery failed: %s", e)
+                if self._stop.wait(DISCOVER_EVERY):
+                    return
+        threading.Thread(target=discover_loop, name="is08-discover", daemon=True).start()
         threading.Thread(target=loop, name="is08-reconcile", daemon=True).start()
 
     def stop(self):

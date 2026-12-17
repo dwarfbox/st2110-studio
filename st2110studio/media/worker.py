@@ -91,7 +91,12 @@ def internal_video_caps(fmt):
 
 
 def internal_audio_caps(channels):
-    return f"audio/x-raw,format=S32LE,rate=48000,channels={int(channels)},layout=interleaved"
+    return f"audio/x-raw,format=S32LE,rate=48000,channels={int(channels)},layout=interleaved{_mask(channels)}"
+
+
+def _mask(channels):
+    """GStreamer needs a channel layout for more than 2 channels; ST 2110-30 channels are unpositioned."""
+    return ",channel-mask=(bitmask)0x0" if int(channels) > 2 else ""
 
 
 def scale_to_frame(fmt):
@@ -158,7 +163,7 @@ class Sender:
             pay = "rtpL24pay" if enc_fmt == "S24BE" else "rtpL16pay"
             parts.append(f"interaudiosrc channel={self.achan} period-time=1000000 buffer-time=40000000 ! "
                          f"{internal_audio_caps(a['channels'])} ! audioconvert ! "
-                         f"audio/x-raw,format={enc_fmt},rate=48000,channels={a['channels']} ! "
+                         f"audio/x-raw,format={enc_fmt},rate=48000,channels={a['channels']}{_mask(a['channels'])} ! "
                          f"{pay} name=apay pt={a['payload']} min-ptime=1000000 max-ptime=1000000 ! asink.")
         desc = " ".join(parts)
         log.info("output pipeline: %s", desc)
