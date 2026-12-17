@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>st2110-media-server</Name>
+  <Repository>ghcr.io/dwarfbox/st2110-studio:latest</Repository>
+  <Registry>https://github.com/dwarfbox/st2110-studio/pkgs/container/st2110-studio</Registry>
+  <Network>host</Network>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/dwarfbox/st2110-studio</Support>
+  <Project>https://github.com/dwarfbox/st2110-studio</Project>
+  <Overview>ST 2110 media server: plays music and movies from your shares as ST 2110-20/-22 video and ST 2110-30 audio over multicast, with an NMOS IS-04/IS-05 node, a built-in NMOS registry and PTP (ptp4l, grandmaster by default). ST2110 Studio desktop clients can browse the shares and play from the server. Needs host networking and a wired network that carries multicast.</Overview>
+  <Category>MediaServer:Music MediaServer:Video</Category>
+  <WebUI>http://[IP]:[PORT:8870]/ui</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/dwarfbox/st2110-studio/main/docker/unraid-template.xml</TemplateURL>
+  <ExtraParams>--cap-add=SYS_TIME --cap-add=NET_ADMIN --cap-add=NET_RAW</ExtraParams>
+  <Config Name="Appdata" Target="/config" Default="/mnt/user/appdata/st2110-media-server" Mode="rw" Description="Settings (node identity, sources, play queues)." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/st2110-media-server</Config>
+  <Config Name="Music" Target="/media/Music" Default="/mnt/user/Music" Mode="ro" Description="A share to offer as a library. Every folder mounted under /media becomes a library; add more paths the same way (e.g. Target /media/Movies)." Type="Path" Display="always" Required="false" Mask="false">/mnt/user/Music</Config>
+  <Config Name="Movies" Target="/media/Movies" Default="/mnt/user/Movies" Mode="ro" Description="Another library (movies)." Type="Path" Display="always" Required="false" Mask="false">/mnt/user/Movies</Config>
+  <Config Name="Node name" Target="NODE_NAME" Default="unraid-media" Mode="" Description="Name shown in NMOS controllers and ST2110 Studio (first start only; change later in the web UI)." Type="Variable" Display="always" Required="false" Mask="false">unraid-media</Config>
+  <Config Name="PTP role" Target="PTP_MODE" Default="leader" Mode="" Description="leader (grandmaster), follower, auto or off. First start only; change later in the web UI." Type="Variable" Display="always" Required="false" Mask="false">leader</Config>
+  <Config Name="PTP domain" Target="PTP_DOMAIN" Default="127" Mode="" Description="127 for SMPTE ST 2059-2." Type="Variable" Display="advanced" Required="false" Mask="false">127</Config>
+  <Config Name="Network interface" Target="INTERFACE" Default="" Mode="" Description="Leave empty to use the interface of the default route (usually br0)." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Web/NMOS port" Target="HTTP_PORT" Default="8870" Mode="" Description="HTTP port for the web UI and NMOS APIs (host networking: pick a free port)." Type="Variable" Display="advanced" Required="false" Mask="false">8870</Config>
+</Container>

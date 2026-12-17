@@ -1,11 +1,12 @@
 # ST2110 Studio
 
-Desktop app (PySide6/Qt) for Linux that sends and receives **SMPTE ST 2110-30 audio** and
-**ST 2110-40 ancillary data** over multicast, with **NMOS** (IS-04, IS-05, IS-08, a built-in
-registry and controller) and **PTP** control (follow a grandmaster or be one).
+Desktop app (PySide6/Qt) for Linux that sends and receives **SMPTE ST 2110-20 video** (and
+**-22 JPEG XS** where GStreamer has it), **ST 2110-30 audio** and **ST 2110-40 ancillary data**
+over multicast, with **NMOS** (IS-04, IS-05, IS-08, a built-in registry and controller) and
+**PTP** control (follow a grandmaster or be one).
 
-No extra Python packages are needed beyond what's installed: PySide6, python-zeroconf,
-PipeWire, linuxptp.
+It also runs as a headless **media server** (Docker image for Unraid): players that stream music
+and movies from your shares, which any ST2110 Studio can browse and control.
 
 ## Get it
 
@@ -14,13 +15,16 @@ git clone https://github.com/dwarfbox/st2110-studio.git
 cd st2110-studio
 ```
 
-Needs: `python-pyside6`, `python-zeroconf`, `pipewire`, `linuxptp` (for PTP).
+Needs: `python-pyside6`, `python-zeroconf`, `pipewire`, `linuxptp` (for PTP), and for video:
+`python-gobject gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav gst-plugin-pipewire`
+(Arch package names).
 
 ## Run
 
 ```bash
 ./st2110-studio            # GUI
 ./st2110-studio --headless # no GUI, NMOS APIs still served
+./st2110-studio --server   # media server: no PipeWire/GUI, web UI at http://host:8870/ui
 ```
 
 To add it to your application menu (KDE etc.), run `./install-desktop.sh` from wherever you
@@ -42,11 +46,51 @@ kernel TAI offset, and a polkit rule so the app can control those services witho
 
 | Tab | What it does |
 |---|---|
-| **Streams** | Add audio senders (1–8 ch, L24/L16, 48 kHz, 1 ms) and ancillary senders (ATC timecode from local time + optional text, 23.98–60 fps). Add receivers and connect them from an SDP, a local sender or the controller. Ancillary receivers have a live monitor (timecode, DID/SDID log). |
+| **Streams** | Every sender and receiver. Add video receivers here (they open a viewer window). Add audio senders (1–8 ch, L24/L16, 48 kHz, 1 ms) and ancillary senders (ATC timecode from local time + optional text, 23.98–60 fps). Add receivers and connect them from an SDP, a local sender or the controller. Ancillary receivers have a live monitor (timecode, DID/SDID log). |
+| **Media** | Media sources on this computer or on a media server: test pattern, file player, screen capture (Wayland portal), webcam/capture card. Each sends ST 2110-20/-22 video and/or -30 audio. Pick a format: its bandwidth is shown against your link speed. Players have a queue, repeat/shuffle, and a library browser for the server's shares. **Watch / listen here** connects this computer's receivers, opens the video and plays the sound on the default output. **Find servers** lists media servers in the NMOS registry. |
 | **PTP** | Interface, role (Off / Follower / Auto / Leader), profile (ST 2059-2, AES67, default), domain, priorities. Live port state, grandmaster, offset, path delay. Table of all grandmasters on the network with "Follow selected". |
 | **Channel Mapping (IS-08)** | Route any input channel (receivers + local audio input) to any output channel (senders + local audio output). Applied as PipeWire links and kept in place when streams restart. |
 | **NMOS Controller** | Lists every sender/receiver in the registry (any vendor), connects/disconnects with IS-05. |
 | **Node & Registry** | Node label, HTTP port, built-in registry on/off + priority, which registry to register with, live log. |
+
+## Media server (Docker / Unraid)
+
+The image runs `--server`: NMOS node + registry, PTP (ptp4l inside the container; Leader by default),
+media sources and players, and a web UI on port 8870 (`/ui`). It needs **host networking**
+(multicast and PTP don't cross Docker's NAT).
+
+Every folder mounted under `/media` is a library. On Unraid, install it from the template in
+[`docker/unraid-template.xml`](docker/unraid-template.xml) (Docker → Add Container → Template URL),
+or run it by hand:
+
+```bash
+docker run -d --name st2110-media --network host --restart unless-stopped \
+  --cap-add SYS_TIME --cap-add NET_ADMIN --cap-add NET_RAW \
+  -v /mnt/user/appdata/st2110-media:/config \
+  -v /mnt/user/Music:/media/Music:ro -v /mnt/user/Movies:/media/Movies:ro \
+  -e NODE_NAME=unraid-media -e PTP_MODE=leader \
+  ghcr.io/dwarfbox/st2110-studio:latest
+```
+
+`SYS_TIME` lets a PTP *follower* steer the clock (without it, it only measures). The image is built
+and smoke-tested by GitHub Actions on every push to `main` (`.github/workflows/docker.yml`).
+
+Clients find the server through the NMOS registry (its node advertises a
+`urn:x-st2110studio:media/v1` service), or add its address with **Add server URL…**. Files are
+always named as (library, path inside it): clients can't make the server open anything else.
+
+### Video bandwidth
+
+| Format | ST 2110-20 | JPEG XS (3 bpp) |
+|---|---|---|
+| 320x180p25 8-bit | 24 Mbit/s | 5 Mbit/s |
+| 640x360p25 8-bit | 96 Mbit/s | 18 Mbit/s |
+| 1280x720p25 10-bit | 482 Mbit/s | 72 Mbit/s |
+| 1920x1080p25 10-bit | 1.08 Gbit/s | 163 Mbit/s |
+| 1920x1080p50 10-bit | 2.17 Gbit/s | 325 Mbit/s |
+
+Uncompressed HD needs a gigabit link per 1080p25 stream and 10 GbE for 1080p50/60. The app shows
+the link speed (`/sys/class/net/*/speed`) next to each choice and warns when a stream won't fit.
 
 ## How it works
 
@@ -56,6 +100,15 @@ kernel TAI offset, and a polkit rule so the app can control those services witho
   receivers as inputs, named after their labels.
 * **Ancillary**: RFC 8331 packetization in Python, one packet per frame, 90 kHz TAI timestamps,
   SMPTE ST 12-2 ATC (DID 0x60/0x60, drop-frame aware) and a user text packet (DID 0x51/0x01).
+* **Video**: one GStreamer worker process per media source (`python3 -m st2110studio.media.worker`).
+  The source (file player, test pattern, screen, webcam) feeds `intervideosink`/`interaudiosink`; a
+  separate always-running output pipeline packetizes RFC 4175 (2110-20), RFC 9134 (2110-22) and
+  L24/L16 1 ms audio. Players can change tracks, pause and seek while the streams keep running
+  (black/silence in between). The output pipeline runs on `CLOCK_REALTIME` with its base time on a
+  TAI frame boundary, so RTP timestamps are TAI × 90 kHz / 48 kHz (measured within 0.1 ms audio and
+  1.5 ms video of the send time). Senders set the kernel pacing rate (`SO_MAX_PACING_RATE`; needs the
+  `fq` qdisc to take effect) and DSCP AF41 (video) / EF (audio). Video receivers decode in a worker and
+  hand frames to the GUI through shared memory.
 * **PTP**: ptp4l with software timestamping steers the system clock (Follower/Auto); Leader serves the
   NTP-disciplined system clock. Status comes from ptp4l's management socket, and the grandmaster ID
   goes into every SDP's `a=ts-refclk` and the IS-04 node clock.
@@ -68,6 +121,13 @@ kernel TAI offset, and a polkit rule so the app can control those services witho
 * Software PTP timestamps on this NIC (Realtek r8169): expect microsecond-level accuracy, not the
   sub-microsecond accuracy of hardware timestamping. A NIC with a PTP hardware clock (Intel i210/i225)
   would need ptp4l hardware mode + phc2sys, which isn't wired in yet.
+* Video: progressive 4:2:2 only (8/10-bit), BT.709 SDR. Packet pacing is the kernel's, not the
+  ST 2110-21 narrow model (TPW): fine for software receivers, maybe not for strict hardware ones.
+  JPEG XS needs GStreamer's SVT-JPEG-XS elements, which Arch and Debian don't ship yet; the app
+  shows it as unavailable until they're installed.
+* Screen capture and webcam sources weren't tested on real hardware (no camera here; screen capture
+  needs you to pick a screen in the portal dialog).
+* The media server's web UI and API have no login. Keep port 8870 on a trusted network.
 * Audio: 48 kHz only, 1 ms packets (ST 2110-30 Level A/B), up to 8 channels per stream.
 * Audio receivers join the multicast group without a source filter (any-source multicast).
 * No NMOS security (IS-10/BCP-003, HTTPS). Use on a trusted media network.

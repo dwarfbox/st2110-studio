@@ -35,23 +35,34 @@ def acquire_instance_lock():
 
 
 class Studio:
-    def __init__(self, config_path=None):
+    """server=True: headless media server (Docker): no PipeWire, no IS-08, ptp4l run directly."""
+
+    def __init__(self, config_path=None, server=False):
+        from .media.api import MediaApi
         self._lock_fd = acquire_instance_lock()
+        self.server_mode = server
         self.cfg = Config(config_path) if config_path else Config()
-        self.engine = Engine(self.cfg)
+        if server:
+            self.engine = Engine(self.cfg, pipewire=False,
+                                 ptp_direct_dir=os.path.join(_audio.RUNTIME_DIR, "ptp"))
+        else:
+            self.engine = Engine(self.cfg)
         self.router = Router()
         self.server = Server(int(self.cfg["node"]["http_port"]), self.router)
         port = self.server.port
         self.node = NmosNode(self.engine, self.cfg, port)
         self.is05 = ConnectionApi(self.engine)
-        self.is08 = ChannelMapper(self.engine, self.cfg)
+        self.is08 = None if server else ChannelMapper(self.engine, self.cfg)
+        self.media = MediaApi(self)
         self.registry = Registry(lambda: self.node.host, port) if self.cfg["node"]["registry_enabled"] else None
         # Registry/query routes go first so /x-nmos/query/... isn't shadowed
         if self.registry:
             self.registry.register_routes(self.router)
         self.node.register_routes(self.router)
         self.is05.register_routes(self.router)
-        self.is08.register_routes(self.router)
+        if self.is08:
+            self.is08.register_routes(self.router)
+        self.media.register_routes(self.router)
 
     def start(self, mdns=True):
         self.engine.start()
@@ -61,7 +72,8 @@ class Studio:
         if mdns:
             self.node.start_mdns(self.registry is not None)
         self.node.start_registration()
-        self.is08.start()
+        if self.is08:
+            self.is08.start()
         log.info("node %s ready at %s", self.cfg["node"]["label"], self.node.base_href)
 
     def query_url(self):
@@ -74,7 +86,8 @@ class Studio:
         return None
 
     def shutdown(self):
-        self.is08.stop()
+        if self.is08:
+            self.is08.stop()
         self.node.stop()
         if self.registry:
             self.registry.stop()

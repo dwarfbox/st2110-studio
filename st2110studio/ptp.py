@@ -48,7 +48,8 @@ def clock_id_str(b):
     return "-".join(f"{x:02X}" for x in b)
 
 
-def build_ptp4l_conf(*, iface, mode, domain, profile, priority1, priority2, hw_timestamping=False):
+def build_ptp4l_conf(*, iface, mode, domain, profile, priority1, priority2, hw_timestamping=False,
+                     uds_ro=UDS_RO, uds=None, free_running_follower=False):
     intervals = PROFILES.get(profile, PROFILES["st2059-2"])[1]
     g = {
         "domainNumber": domain,
@@ -57,7 +58,7 @@ def build_ptp4l_conf(*, iface, mode, domain, profile, priority1, priority2, hw_t
         "delay_mechanism": "E2E",
         "time_stamping": "hardware" if hw_timestamping else "software",
         "tx_timestamp_timeout": 10,
-        "uds_ro_address": UDS_RO,
+        "uds_ro_address": uds_ro,
         "uds_ro_file_mode": "0666",
         "summary_interval": 4,
         "dscp_event": 46,
@@ -68,8 +69,12 @@ def build_ptp4l_conf(*, iface, mode, domain, profile, priority1, priority2, hw_t
                  clockClass=248, free_running=1)
     elif mode == "follower":
         g.update(priority1=255, priority2=255, clientOnly=1, clockClass=255)
+        if free_running_follower:
+            g["free_running"] = 1          # measure only (no right to set the clock)
     else:  # auto
         g.update(priority1=priority1, priority2=priority2, clockClass=248)
+    if uds:
+        g["uds_address"] = uds
     lines = ["# Written by ST2110 Studio - changes are overwritten on Apply", "[global]"]
     lines += [f"{k:<24}{v}" for k, v in g.items()]
     lines += ["", f"[{iface}]", ""]
@@ -148,21 +153,85 @@ class PtpManagement:
         return None
 
 
+class DirectPtp:
+    """Runs ptp4l as our own child process: for containers (no systemd/polkit), where the app
+    runs as root with host networking. Leader needs nothing more; a follower needs CAP_SYS_TIME
+    to steer the clock, without it ptp4l only measures (free_running)."""
+
+    def __init__(self, runtime_dir):
+        self.dir = runtime_dir
+        self.conf = os.path.join(runtime_dir, "ptp4l.conf")
+        self.uds_ro = os.path.join(runtime_dir, "ptp4lro")
+        self.uds = os.path.join(runtime_dir, "ptp4l")
+        self.proc = None
+        self.log = []
+
+    @staticmethod
+    def binary():
+        import shutil
+        return shutil.which("ptp4l") or next((p for p in ("/usr/sbin/ptp4l", "/usr/bin/ptp4l")
+                                              if os.path.exists(p)), None)
+
+    @staticmethod
+    def can_set_clock():
+        try:
+            with open("/proc/self/status") as f:
+                for line in f:
+                    if line.startswith("CapEff:"):
+                        return bool(int(line.split()[1], 16) & (1 << 25))    # CAP_SYS_TIME
+        except OSError:
+            pass
+        return False
+
+    def stop(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except Exception:  # noqa: BLE001
+                self.proc.kill()
+        self.proc = None
+
+    def alive(self):
+        return bool(self.proc and self.proc.poll() is None)
+
+    def start(self, conf_text):
+        import subprocess
+        self.stop()
+        os.makedirs(self.dir, exist_ok=True)
+        with open(self.conf, "w") as f:
+            f.write(conf_text)
+        exe = self.binary()
+        if not exe:
+            raise RuntimeError("ptp4l (linuxptp) is not installed")
+        self.proc = subprocess.Popen([exe, "-f", self.conf, "-m"], stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, text=True)
+
+        def reader(p=self.proc):
+            for line in p.stdout:
+                self.log.append(line.rstrip())
+                del self.log[:-200]
+        threading.Thread(target=reader, daemon=True, name="ptp4l-log").start()
+
+
 class PtpManager:
-    def __init__(self, config):
+    def __init__(self, config, direct_dir=None):
         self.cfg = config
-        self.mgmt = PtpManagement()
+        self.direct = DirectPtp(direct_dir) if direct_dir else None
+        self.mgmt = PtpManagement(self.direct.uds_ro if self.direct else UDS_RO)
         self.last_status = {}
         self.lock = threading.Lock()
 
     # -------------------------------------------------------------- setup state
-    @staticmethod
-    def setup_installed():
+    def setup_installed(self):
+        if self.direct:
+            return bool(self.direct.binary())
         return (os.path.exists(f"/etc/systemd/system/{UNIT}") and os.path.isdir(CONF_DIR)
                 and os.access(CONF_DIR, os.W_OK))
 
-    @staticmethod
-    def service_active():
+    def service_active(self):
+        if self.direct:
+            return self.direct.alive()
         rc, out, _ = run(["systemctl", "is-active", UNIT])
         return out.strip() == "active"
 
@@ -171,6 +240,8 @@ class PtpManager:
         """Write ptp4l.conf for the configured mode and (re)start services. Returns (ok, msg)."""
         p = self.cfg["ptp"]
         iface = self.cfg["interface"]
+        if self.direct:
+            return self._apply_direct(p, iface)
         if not self.setup_installed():
             return False, "PTP system setup is not installed (run system/install.sh with sudo)."
         mode = p["mode"]
@@ -206,6 +277,34 @@ class PtpManager:
         if rc != 0:
             return False, f"Failed to restart ptp4l: {err.strip()}"
         return True, f"ptp4l running as {mode} in domain {p['domain']} on {iface}."
+
+    def _apply_direct(self, p, iface):
+        mode = p["mode"]
+        if mode == "off":
+            self.direct.stop()
+            return True, "PTP stopped."
+        can_set = self.direct.can_set_clock()
+        conf = build_ptp4l_conf(iface=iface, mode=mode, domain=int(p["domain"]), profile=p["profile"],
+                                priority1=int(p["priority1"]), priority2=int(p["priority2"]),
+                                uds_ro=self.direct.uds_ro, uds=self.direct.uds,
+                                free_running_follower=not can_set)
+        if mode != "leader" and not can_set:
+            conf = conf.replace("[global]", "[global]\nfree_running            1", 1) if mode == "auto" else conf
+        try:
+            self.direct.start(conf)
+        except (OSError, RuntimeError) as e:
+            return False, f"Failed to start ptp4l: {e}"
+        time.sleep(1.0)
+        if not self.direct.alive():
+            tail = " / ".join(self.direct.log[-3:])
+            return False, f"ptp4l exited: {tail}"
+        note = "" if mode == "leader" or can_set else \
+            " (no CAP_SYS_TIME: measuring only, the clock is not steered - add --cap-add=SYS_TIME)"
+        return True, f"ptp4l running as {mode} in domain {p['domain']} on {iface}{note}."
+
+    def shutdown(self):
+        if self.direct:
+            self.direct.stop()
 
     # -------------------------------------------------------------- status
     def status(self):

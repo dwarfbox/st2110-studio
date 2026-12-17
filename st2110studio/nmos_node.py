@@ -17,6 +17,8 @@ NODE_VER = "v1.3"
 REG_VER = "v1.3"
 FMT_AUDIO = "urn:x-nmos:format:audio"
 FMT_DATA = "urn:x-nmos:format:data"
+FMT_VIDEO = "urn:x-nmos:format:video"
+MEDIA_SERVICE = "urn:x-st2110studio:media/v1"
 TRANSPORT = "urn:x-nmos:transport:rtp.mcast"
 
 
@@ -88,6 +90,8 @@ class NmosNode:
         return f"http://{self.host}:{self.port}"
 
     def _on_engine_event(self, event, sid):
+        if event == "player":              # playback progress: nothing NMOS-visible changed
+            return
         if event == "senders-changed":     # PTP reference changed: node clocks changed too
             self.node_version = nmos_version()
         self.device_version = nmos_version()
@@ -108,7 +112,9 @@ class NmosNode:
             "href": self.base_href + "/", "hostname": socket.gethostname(),
             "api": {"versions": [NODE_VER], "endpoints": [{"host": self.host, "port": self.port,
                                                           "protocol": "http", "authorization": False}]},
-            "caps": {}, "services": [], "clocks": [clock],
+            "caps": {}, "clocks": [clock],
+            "services": [{"href": f"{self.base_href}/x-st2110/media/v1/", "type": MEDIA_SERVICE,
+                          "authorization": False}],
             "interfaces": [{"name": ifc["name"], "chassis_id": mac, "port_id": mac}],
         }
 
@@ -119,8 +125,10 @@ class NmosNode:
                      "authorization": False},
                     {"href": f"{self.base_href}/x-nmos/channelmapping/v1.0/", "type": "urn:x-nmos:control:cm-ctrl/v1.0",
                      "authorization": False}]
+        if not self.engine.pipewire:
+            controls = controls[:1]
         return {"id": self.device_id, "version": self.device_version, "label": self.cfg["node"]["label"],
-                "description": "ST 2110-30/-40 device", "tags": {}, "type": "urn:x-nmos:device:generic",
+                "description": "ST 2110-20/-22/-30/-40 device", "tags": {}, "type": "urn:x-nmos:device:generic",
                 "node_id": self.node_id, "senders": senders, "receivers": receivers, "controls": controls}
 
     def source_resource(self, s):
@@ -128,6 +136,9 @@ class NmosNode:
              "caps": {}, "device_id": self.device_id, "parents": [], "clock_name": "clk0"}
         if s.essence == "audio":
             r.update(format=FMT_AUDIO, channels=[{"label": c} for c in s.channel_labels()])
+        elif s.essence == "video":
+            rate = s.video_format().rate
+            r.update(format=FMT_VIDEO, grain_rate={"numerator": rate.numerator, "denominator": rate.denominator})
         else:
             rate = RATES[s.anc_rate]
             r.update(format=FMT_DATA, grain_rate={"numerator": rate.numerator, "denominator": rate.denominator})
@@ -139,6 +150,19 @@ class NmosNode:
         if s.essence == "audio":
             r.update(format=FMT_AUDIO, sample_rate={"numerator": 48000, "denominator": 1},
                      media_type=f"audio/{s.encoding}", bit_depth=24 if s.encoding == "L24" else 16)
+        elif s.essence == "video":
+            f = s.video_format()
+            comps = [{"name": "Y", "width": f.width, "height": f.height, "bit_depth": f.depth},
+                     {"name": "Cb", "width": f.width // 2, "height": f.height, "bit_depth": f.depth},
+                     {"name": "Cr", "width": f.width // 2, "height": f.height, "bit_depth": f.depth}]
+            r.update(format=FMT_VIDEO, frame_width=f.width, frame_height=f.height, interlace_mode="progressive",
+                     colorspace="BT709", transfer_characteristic="SDR", components=comps,
+                     grain_rate={"numerator": f.rate.numerator, "denominator": f.rate.denominator})
+            if s.d.get("codec", "raw") == "raw":
+                r["media_type"] = "video/raw"
+            else:
+                r.update(media_type="video/jxsv", profile="High444.12", level="2k-1", sublevel="Sublev3bpp",
+                         bit_rate=int(s.mbps() * 1000))
         else:
             rate = RATES[s.anc_rate]
             dids = [{"DID": "0x60", "SDID": "0x60"}] + ([{"DID": "0x51", "SDID": "0x01"}] if s.d.get("anc_text") else [])
@@ -162,6 +186,9 @@ class NmosNode:
                               "active": bool(s.d.get("enabled") and s.d.get("multicast_ip"))}}
         if s.essence == "audio":
             r.update(format=FMT_AUDIO, caps={"media_types": ["audio/L24", "audio/L16"]})
+        elif s.essence == "video":
+            from .media import formats as vf
+            r.update(format=FMT_VIDEO, caps={"media_types": ["video/raw"] + (["video/jxsv"] if vf.available("jxs") else [])})
         else:
             r.update(format=FMT_DATA, caps={"media_types": ["video/smpte291"]})
         return r
@@ -190,7 +217,7 @@ class NmosNode:
             r.add("GET", f"{base}/{typ}/{{rid}}", lambda typ=typ, rid=None, **_: self._item(typ, rid))
 
     def _x_nmos(self):
-        apis = ["node/", "connection/", "channelmapping/"]
+        apis = ["node/", "connection/"] + (["channelmapping/"] if self.engine.pipewire else [])
         if self.cfg["node"]["registry_enabled"]:
             apis += ["registration/", "query/"]
         return apis

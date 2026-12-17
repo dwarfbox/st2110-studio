@@ -181,9 +181,8 @@ class ConnectionApi:
                            multicast_ip=pick("multicast_ip", "dest_ip"),
                            source_ip=pick("source_ip", "source_ip"),
                            port=int(pick("destination_port", "port") or 5004))
-            if sdp and s.essence == "audio":
-                changes.update(channels=info["channels"], encoding=(info["encoding"] or "L24").upper(),
-                               channel_names=None)
+            if sdp:
+                changes.update(self.engine.sdp_changes(s, info))
             self.engine.update(s.id, **changes)
         now = nmos_version()
         done = {"mode": act["mode"], "requested_time": act.get("requested_time"), "activation_time": now}

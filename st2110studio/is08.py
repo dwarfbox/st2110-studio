@@ -109,6 +109,8 @@ class ChannelMapper:
         ports = self.engine.audio.ports()
         res = {}
         for s in self.engine.list("sender", "audio"):
+            if s.group:          # fed by a media source, not PipeWire
+                continue
             node_ports = ports.get(s.node_name, {}).get("in", [])
             res[f"tx-{self._short(s.id)}"] = {
                 "name": s.label, "description": f"ST 2110-30 sender ({s.channels} ch)",

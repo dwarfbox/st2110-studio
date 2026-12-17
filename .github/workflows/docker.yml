@@ -1,0 +1,78 @@
+name: Docker image
+
+on:
+  push:
+    branches: [main]
+    paths: ["st2110studio/**", "Dockerfile", "docker/**", ".github/workflows/docker.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: st2110-studio:test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test
+        run: |
+          mkdir -p /tmp/media/Music
+          ffmpeg -version >/dev/null 2>&1 || sudo apt-get install -y -qq ffmpeg >/dev/null
+          ffmpeg -loglevel error -f lavfi -i "sine=f=440:d=5" /tmp/media/Music/tone.flac
+          docker run -d --name t --network host -e PTP_MODE=off -v /tmp/media/Music:/media/Music:ro st2110-studio:test
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8870/x-nmos/node/v1.3/self >/dev/null && break; sleep 1; done
+          curl -sf http://127.0.0.1:8870/x-st2110/media/v1/capabilities | tee /tmp/caps.json
+          python3 - <<'PY'
+          import json, time, urllib.request
+          B = "http://127.0.0.1:8870/x-st2110/media/v1"
+          def call(m, p, b=None):
+              r = urllib.request.Request(B + p, method=m, data=json.dumps(b).encode() if b is not None else None,
+                                         headers={"Content-Type": "application/json"})
+              return json.load(urllib.request.urlopen(r, timeout=10))
+          caps = json.load(open("/tmp/caps.json"))
+          for k in ("gi", "core", "raw", "audio", "file"):
+              assert caps[k]["available"], (k, caps[k])
+          assert [l["name"] for l in call("GET", "/libraries")] == ["Music"]
+          s = call("POST", "/sources", {"label": "CI", "source": {"type": "player"},
+                                        "video": {"format": "320x180p25-8", "ttl": 0}, "audio": {"channels": 2, "ttl": 0}})
+          call("POST", f"/players/{s['id']}/command", {"cmd": "load", "items": [{"library": "Music", "path": ""}]})
+          time.sleep(3)
+          st = call("GET", f"/players/{s['id']}")
+          print(st["status"], st["player"]["state"], st["player"]["title"])
+          assert st["player"]["state"] == "playing", st
+          urllib.request.urlopen(B.replace("/x-st2110/media/v1", "/ui"), timeout=5)
+          PY
+          docker logs t 2>&1 | tail -20
+          docker rm -f t
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/st2110-studio:latest
+            ghcr.io/${{ github.repository_owner }}/st2110-studio:${{ github.sha }}
+          cache-from: type=gha

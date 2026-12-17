@@ -5,6 +5,7 @@ from PySide6.QtWidgets import QLabel, QMainWindow, QTabWidget
 
 from .controller_tab import ControllerTab
 from .mapping import MappingTab
+from .media import MediaTab
 from .node_tab import NodeTab
 from .ptp_tab import PtpTab
 from .streams import StreamsTab
@@ -19,6 +20,7 @@ class MainWindow(QMainWindow):
         self.resize(1180, 720)
         tabs = QTabWidget()
         tabs.addTab(StreamsTab(studio), "Streams")
+        tabs.addTab(MediaTab(studio), "Media")
         tabs.addTab(PtpTab(studio), "PTP")
         tabs.addTab(MappingTab(studio), "Channel Mapping (IS-08)")
         tabs.addTab(ControllerTab(studio), "NMOS Controller")

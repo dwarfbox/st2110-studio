@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ST2110 Studio Media Server</title>
+<style>
+:root{--bg:#f6f7f9;--panel:#fff;--ink:#1d232b;--mute:#66707c;--line:#dde1e6;--acc:#2563c9;--acc2:#e8effa;--ok:#1d8a4e;--warn:#b26a00;--bad:#c23434;--r:8px}
+@media (prefers-color-scheme:dark){:root{--bg:#15181c;--panel:#1d2127;--ink:#e6e9ee;--mute:#9aa3ae;--line:#323842;--acc:#6ea2ff;--acc2:#22304a;--ok:#46c07d;--warn:#e0a03a;--bad:#ef6a6a}}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink)}
+header{display:flex;align-items:center;gap:16px;padding:12px 20px;background:var(--panel);border-bottom:1px solid var(--line);flex-wrap:wrap}
+header h1{font-size:17px;margin:0 8px 0 0}
+.pill{padding:2px 10px;border-radius:99px;font-size:12px;border:1px solid var(--line);color:var(--mute);white-space:nowrap}
+.pill.ok{color:var(--ok);border-color:currentColor}.pill.warn{color:var(--warn);border-color:currentColor}.pill.bad{color:var(--bad);border-color:currentColor}
+nav{margin-left:auto;display:flex;gap:4px}
+nav button{background:none;border:0;padding:7px 12px;border-radius:var(--r);color:var(--mute);cursor:pointer;font:inherit}
+nav button.on{background:var(--acc2);color:var(--acc);font-weight:600}
+main{padding:20px;max-width:1300px;margin:0 auto}
+.grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:20px}
+@media (max-width:900px){.grid{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:16px;margin-bottom:16px}
+.card h2{font-size:15px;margin:0 0 10px;display:flex;align-items:center;gap:8px}
+.card h2 .sp{flex:1}
+.mute{color:var(--mute)}.small{font-size:12px}
+button.b,select,input{font:inherit;color:inherit}
+button.b{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:5px 10px;cursor:pointer}
+button.b:hover{border-color:var(--acc)}
+button.b.p{background:var(--acc);border-color:var(--acc);color:#fff}
+button.b.d{color:var(--bad)}
+button.b:disabled{opacity:.45;cursor:default}
+button.b.on{background:var(--acc2);border-color:var(--acc);color:var(--acc)}
+select,input[type=text],input[type=number]{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:5px 8px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.now{font-size:16px;font-weight:600;margin:4px 0 2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bar{height:6px;background:var(--line);border-radius:3px;cursor:pointer;margin:8px 0 4px;position:relative}
+.bar i{position:absolute;left:0;top:0;bottom:0;background:var(--acc);border-radius:3px}
+.tx{display:flex;gap:6px;margin:8px 0;flex-wrap:wrap}
+.tx .b{min-width:38px}
+.q{max-height:260px;overflow:auto;border:1px solid var(--line);border-radius:6px;margin-top:8px}
+.q div{display:flex;gap:8px;padding:5px 8px;border-bottom:1px solid var(--line);cursor:pointer;align-items:center}
+.q div:last-child{border-bottom:0}
+.q div.cur{background:var(--acc2);font-weight:600}
+.q div span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.q div button{border:0;background:none;color:var(--mute);cursor:pointer;font-size:15px}
+.senders{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:12px;color:var(--mute);margin-top:8px}
+.list div.it{display:flex;align-items:center;gap:8px;padding:6px 4px;border-bottom:1px solid var(--line)}
+.list div.it span.n{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+.list .ic{width:18px;text-align:center;color:var(--mute)}
+.crumbs{display:flex;gap:4px;flex-wrap:wrap;margin:6px 0 8px;font-size:13px}
+.crumbs a{color:var(--acc);cursor:pointer}
+.tabs{display:flex;gap:4px;flex-wrap:wrap}
+.err{color:var(--bad);font-size:12px;margin-top:4px}
+.warnt{color:var(--warn);font-size:12px}
+dialog{border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--ink);padding:18px;width:min(560px,94vw)}
+dialog::backdrop{background:#0007}
+.form{display:grid;grid-template-columns:130px minmax(0,1fr);gap:8px 12px;align-items:center}
+.form select,.form input[type=text],.form input[type=number]{width:100%;min-width:0}
+.form .row input[type=number]{width:80px}
+.form label{color:var(--mute)}
+.hide{display:none!important}
+table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:5px 6px;border-bottom:1px solid var(--line);font-size:13px}
+#toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:8px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw}
+#toast.on{opacity:.95}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Media Server</h1>
+  <span class="pill" id="ptpPill">PTP …</span>
+  <span class="pill" id="bwPill">…</span>
+  <nav><button data-v="play" class="on">Play</button><button data-v="sources">Sources</button><button data-v="settings">Settings</button></nav>
+</header>
+<main>
+  <section id="v-play" class="grid">
+    <div id="players"></div>
+    <div>
+      <div class="card">
+        <h2>Library <span class="sp"></span>
+          <span class="small mute">to</span><select id="target"></select></h2>
+        <div class="row"><div class="tabs" id="libs"></div><span class="sp" style="flex:1"></span>
+          <input type="text" id="search" placeholder="Search files" style="width:170px"></div>
+        <div class="crumbs" id="crumbs"></div>
+        <div class="list" id="files"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="v-sources" class="hide">
+    <div class="card"><h2>Media sources <span class="sp"></span><button class="b p" id="addSrc">Add source</button></h2>
+      <p class="small mute">Each source sends an ST 2110-20 (or -22) video stream and/or an ST 2110-30 audio stream. Receivers anywhere on the network (any ST2110 Studio, or NMOS controller) can connect to them.</p>
+      <table><thead><tr><th>Name</th><th>Source</th><th>Video</th><th>Audio</th><th>Status</th><th></th></tr></thead><tbody id="srcRows"></tbody></table>
+    </div>
+  </section>
+
+  <section id="v-settings" class="hide">
+    <div class="grid">
+      <div>
+        <div class="card"><h2>PTP</h2>
+          <div class="form">
+            <label>Role</label><select id="ptpMode"></select>
+            <label>Profile</label><select id="ptpProfile"></select>
+            <label>Domain</label><input type="number" id="ptpDomain" min="0" max="255">
+            <label>Priority 1 / 2</label><div class="row"><input type="number" id="ptpP1" min="0" max="255" style="width:80px"><input type="number" id="ptpP2" min="0" max="255" style="width:80px"></div>
+            <span></span><div class="row"><button class="b p" id="ptpApply">Apply</button><span class="small mute" id="ptpMsg"></span></div>
+          </div>
+          <table style="margin-top:12px"><tbody id="ptpStatus"></tbody></table>
+        </div>
+      </div>
+      <div>
+        <div class="card"><h2>Node</h2>
+          <div class="form">
+            <label>Name</label><input type="text" id="nodeLabel">
+            <label>Network interface</label><select id="iface"></select>
+            <label>Register with</label><select id="regTo"><option value="auto">Registry found by mDNS (or built-in)</option><option value="builtin">Built-in registry</option><option value="url">This URL</option></select>
+            <label>Registry URL</label><input type="text" id="regUrl" placeholder="http://host:port">
+            <span></span><div class="row"><button class="b p" id="nodeSave">Save</button><span class="small mute" id="nodeMsg"></span></div>
+          </div>
+        </div>
+        <div class="card"><h2>Libraries</h2>
+          <p class="small mute">Folders mounted under <code>/media</code> appear automatically (one library per sub-folder). Add other folders below, one per line as <code>Name = /path</code>.</p>
+          <div id="libList" class="small"></div>
+          <textarea id="libExtra" rows="3" style="width:100%;margin-top:8px;font:12px monospace;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:6px"></textarea>
+          <div class="row" style="margin-top:6px"><button class="b" id="libSave">Save libraries</button></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<dialog id="dlg">
+  <h3 id="dlgTitle" style="margin-top:0">Add source</h3>
+  <div class="form">
+    <label>Name</label><input type="text" id="fLabel" value="Player">
+    <label>Source</label><select id="fType"></select>
+    <label>Video</label><label class="row" style="color:inherit"><input type="checkbox" id="fV" checked> send video</label>
+    <label class="vrow">Format</label><select id="fFmt" class="vrow"></select>
+    <label class="vrow">Codec</label><select id="fCodec" class="vrow"><option value="raw">ST 2110-20 uncompressed</option><option value="jxsv">ST 2110-22 JPEG XS</option></select>
+    <span class="vrow"></span><div class="vrow"><div id="fBw" class="small"></div><div id="fJxs" class="warnt"></div></div>
+    <label class="vrow">Video multicast</label><input type="text" id="fVip" class="vrow" placeholder="automatic">
+    <label>Audio</label><label class="row" style="color:inherit"><input type="checkbox" id="fA" checked> send audio</label>
+    <label class="arow">Channels</label><select id="fCh" class="arow"><option>1</option><option selected>2</option><option>4</option><option>6</option><option>8</option></select>
+    <label class="arow">Audio multicast</label><input type="text" id="fAip" class="arow" placeholder="automatic">
+  </div>
+  <div class="err" id="fErr"></div>
+  <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="b" id="fCancel">Cancel</button><button class="b p" id="fOk">Create</button></div>
+</dialog>
+<div id="toast"></div>
+
+<script>
+const API = "/x-st2110/media/v1";
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let S = {sources: [], formats: null, caps: {}, settings: null, lib: null, path: "", libs: [], editing: null};
+
+async function call(method, path, body) {
+  const r = await fetch(API + path, {method, headers: {"Content-Type": "application/json"}, body: body === undefined ? undefined : JSON.stringify(body)});
+  const t = await r.text();
+  let j = null; try { j = t ? JSON.parse(t) : null; } catch (e) {}
+  if (!r.ok) throw new Error((j && (j.error || j.debug)) || t || r.statusText);
+  return j;
+}
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("on"), 3500); }
+const fmtT = s => { s = Math.max(0, Math.floor(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = String(s % 60).padStart(2, "0"); return h ? `${h}:${String(m).padStart(2,"0")}:${x}` : `${m}:${x}`; };
+const mbps = v => v >= 1000 ? (v / 1000).toFixed(2) + " Gbit/s" : v.toFixed(v < 10 ? 1 : 0) + " Mbit/s";
+
+// ---------------------------------------------------------------- views
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
+  for (const v of ["play", "sources", "settings"]) $("#v-" + v).classList.toggle("hide", v !== b.dataset.v);
+  if (b.dataset.v === "settings") loadSettings();
+});
+
+// ---------------------------------------------------------------- players
+function playerCard(src) {
+  const p = src.player, cur = p.queue[p.index];
+  const playing = p.state === "playing";
+  const pct = p.duration ? Math.min(100, 100 * p.position / p.duration) : 0;
+  const q = p.queue.map((it, i) => `<div data-i="${i}" class="${i === p.index ? "cur" : ""}"><span title="${esc(it.rel || it.path)}">${i + 1}. ${esc(it.title || it.path)}</span><button data-rm="${i}" title="Remove">×</button></div>`).join("");
+  const v = src.video, a = src.audio;
+  return `<div class="card" data-g="${src.id}">
+    <h2>${esc(src.label)} <span class="pill ${src.error ? "bad" : playing ? "ok" : ""}">${esc(src.error ? "error" : p.state)}</span><span class="sp"></span>
+      <span class="small mute">${p.queue.length} in queue</span></h2>
+    <div class="now">${esc(p.title || (cur && cur.title) || "Nothing playing")}</div>
+    <div class="bar" data-seek="1"><i style="width:${pct}%"></i></div>
+    <div class="row small mute"><span>${fmtT(p.position)}</span><span style="flex:1"></span><span>${fmtT(p.duration)}</span></div>
+    <div class="tx">
+      <button class="b" data-c="prev" title="Previous">⏮</button>
+      <button class="b p" data-c="${playing ? "pause" : "play"}" title="${playing ? "Pause" : "Play"}">${playing ? "⏸" : "▶"}</button>
+      <button class="b" data-c="stop" title="Stop">⏹</button>
+      <button class="b" data-c="next" title="Next">⏭</button>
+      <span style="flex:1"></span>
+      <button class="b ${p.repeat !== "off" ? "on" : ""}" data-repeat="1" title="Repeat: ${p.repeat}">🔁 ${p.repeat === "one" ? "1" : p.repeat === "all" ? "all" : "off"}</button>
+      <button class="b ${p.shuffle ? "on" : ""}" data-shuffle="1" title="Shuffle">🔀</button>
+      <button class="b" data-c="clear" title="Clear queue">Clear</button>
+    </div>
+    ${src.error ? `<div class="err">${esc(src.error)}</div>` : ""}
+    <div class="q">${q || `<div class="mute"><span>Queue is empty: pick files in the library →</span></div>`}</div>
+    <div class="senders">${v ? `<span>Video</span><span>${esc(v.format_label)} ${v.codec === "jxsv" ? "JPEG XS" : "2110-20"} → ${esc(v.dest_ip)}:${v.dest_port} · ${mbps(v.mbps)}</span>` : ""}
+      ${a ? `<span>Audio</span><span>${a.channels} ch ${esc(a.encoding)} → ${esc(a.dest_ip)}:${a.dest_port}</span>` : ""}</div>
+  </div>`;
+}
+
+function renderPlayers() {
+  const players = S.sources.filter(s => s.type === "player");
+  const el = $("#players");
+  if (!players.length) {
+    el.innerHTML = `<div class="card"><h2>No players yet</h2><p class="mute">A player streams files from your libraries as ST 2110 video and audio. Music keeps playing through the queue; movies play with their sound.</p><button class="b p" id="quickAdd">Create a player</button></div>`;
+    $("#quickAdd").onclick = () => openDialog();
+  } else {
+    // keep scroll positions of queues
+    const scroll = {}; el.querySelectorAll(".card[data-g]").forEach(c => scroll[c.dataset.g] = c.querySelector(".q").scrollTop);
+    el.innerHTML = players.map(playerCard).join("");
+    el.querySelectorAll(".card[data-g]").forEach(c => { if (scroll[c.dataset.g]) c.querySelector(".q").scrollTop = scroll[c.dataset.g]; });
+  }
+  const tgt = $("#target"), keep = tgt.value;
+  tgt.innerHTML = players.map(p => `<option value="${p.id}">${esc(p.label)}</option>`).join("") || `<option value="">(no player)</option>`;
+  if (players.some(p => p.id === keep)) tgt.value = keep;
+}
+
+$("#players").addEventListener("click", async e => {
+  const card = e.target.closest(".card[data-g]"); if (!card) return;
+  const gid = card.dataset.g, src = S.sources.find(s => s.id === gid); if (!src) return;
+  const t = e.target.closest("button,[data-i],[data-seek]");
+  if (!t) return;
+  let cmd = null;
+  if (t.dataset.c) cmd = {cmd: t.dataset.c};
+  else if (t.dataset.repeat) cmd = {cmd: "mode", repeat: {all: "one", one: "off", off: "all"}[src.player.repeat]};
+  else if (t.dataset.shuffle) cmd = {cmd: "mode", shuffle: !src.player.shuffle};
+  else if (t.dataset.rm !== undefined) cmd = {cmd: "remove", index: +t.dataset.rm};
+  else if (t.dataset.i !== undefined) cmd = {cmd: "jump", index: +t.dataset.i};
+  else if (t.dataset.seek) { const r = t.getBoundingClientRect(); cmd = {cmd: "seek", position: (e.clientX - r.left) / r.width * (src.player.duration || 0)}; }
+  if (!cmd) return;
+  try { await call("POST", `/players/${gid}/command`, cmd); setTimeout(refresh, 250); } catch (err) { toast(err.message); }
+});
+
+// ---------------------------------------------------------------- library
+async function loadLibs() {
+  S.libs = await call("GET", "/libraries");
+  $("#libs").innerHTML = S.libs.map(l => `<button class="b ${l.name === S.lib ? "on" : ""}" data-l="${esc(l.name)}" ${l.available ? "" : "disabled title='folder missing'"}>${esc(l.name)}</button>`).join("") ||
+    `<span class="small mute">No libraries. Mount folders under /media in the container (see Settings).</span>`;
+  if (!S.lib && S.libs.length) { S.lib = S.libs.find(l => l.available)?.name; if (S.lib) browse(""); }
+}
+$("#libs").addEventListener("click", e => { const b = e.target.closest("[data-l]"); if (b) { S.lib = b.dataset.l; loadLibs(); browse(""); } });
+
+async function browse(path) {
+  S.path = path; $("#search").value = "";
+  let d; try { d = await call("GET", `/browse?library=${encodeURIComponent(S.lib)}&path=${encodeURIComponent(path)}`); } catch (e) { $("#files").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  const parts = d.path ? d.path.split("/") : [];
+  $("#crumbs").innerHTML = `<a data-p="">${esc(S.lib)}</a>` + parts.map((p, i) => ` / <a data-p="${esc(parts.slice(0, i + 1).join("/"))}">${esc(p)}</a>`).join("");
+  const row = (ic, name, p, isDir) => `<div class="it"><span class="ic">${ic}</span><span class="n" ${isDir ? `data-dir="${esc(p)}"` : ""} title="${esc(name)}">${esc(name)}</span>
+    <button class="b" data-play="${esc(p)}" title="Play now (replaces the queue)">▶ Play</button><button class="b" data-q="${esc(p)}" title="Add to the end of the queue">+ Queue</button></div>`;
+  $("#files").innerHTML = (d.path ? `<div class="it"><span class="ic">↩</span><span class="n" data-dir="${esc(d.parent || "")}">..</span></div>` : "") +
+    (d.path || d.dirs.length || d.files.length ? row("▣", "All in this folder", d.path, false).replace('class="it"', 'class="it mute"') : "") +
+    d.dirs.map(x => row("📁", x.name, x.path, true)).join("") +
+    d.files.map(x => row(x.kind === "video" ? "🎬" : x.kind === "playlist" ? "☰" : "♪", x.name, x.path, false)).join("") ||
+    `<div class="mute small">Empty folder</div>`;
+}
+$("#crumbs").addEventListener("click", e => { const a = e.target.closest("[data-p]"); if (a) browse(a.dataset.p); });
+$("#files").addEventListener("click", async e => {
+  const t = e.target.closest("[data-dir],[data-play],[data-q]"); if (!t) return;
+  if (t.dataset.dir !== undefined) return browse(t.dataset.dir);
+  const gid = $("#target").value;
+  if (!gid) { toast("Create a player first"); return; }
+  const lib = t.dataset.lib || S.lib;
+  const play = t.dataset.play !== undefined;
+  const path = play ? t.dataset.play : t.dataset.q;
+  try {
+    await call("POST", `/players/${gid}/command`, {cmd: play ? "load" : "enqueue", items: [{library: lib, path}], index: 0});
+    toast(play ? "Playing" : "Added to queue"); setTimeout(refresh, 300);
+  } catch (err) { toast(err.message); }
+});
+let searchT;
+$("#search").addEventListener("input", e => {
+  clearTimeout(searchT);
+  const q = e.target.value.trim();
+  if (!q) return browse(S.path);
+  searchT = setTimeout(async () => {
+    const res = await call("GET", "/search?q=" + encodeURIComponent(q));
+    $("#crumbs").innerHTML = `<span class="mute">${res.length} result${res.length === 1 ? "" : "s"} for “${esc(q)}”</span>`;
+    $("#files").innerHTML = res.map(x => `<div class="it"><span class="ic">${x.kind === "video" ? "🎬" : "♪"}</span><span class="n" title="${esc(x.library + "/" + x.path)}">${esc(x.name)} <span class="small mute">${esc(x.library)}</span></span>
+      <button class="b" data-lib="${esc(x.library)}" data-play="${esc(x.path)}">▶ Play</button><button class="b" data-lib="${esc(x.library)}" data-q="${esc(x.path)}">+ Queue</button></div>`).join("") || `<div class="mute small">Nothing found</div>`;
+  }, 300);
+});
+
+// ---------------------------------------------------------------- sources
+function renderSources() {
+  $("#srcRows").innerHTML = S.sources.map(s => `<tr>
+    <td><b>${esc(s.label)}</b></td><td>${esc({player: "Player", test: "Test pattern", screen: "Screen", webcam: "Webcam"}[s.type] || s.type)}</td>
+    <td>${s.video ? `${esc(s.video.format_label)} ${s.video.codec === "jxsv" ? "JPEG XS" : ""}<br><span class="small mute">${esc(s.video.dest_ip)} · ${mbps(s.video.mbps)}</span>` : "—"}</td>
+    <td>${s.audio ? `${s.audio.channels} ch<br><span class="small mute">${esc(s.audio.dest_ip)}</span>` : "—"}</td>
+    <td class="small">${esc(s.status)}</td>
+    <td class="row"><button class="b" data-tog="${s.id}">${s.enabled ? "Disable" : "Enable"}</button><button class="b" data-ed="${s.id}">Edit</button><button class="b d" data-del="${s.id}">Delete</button></td></tr>`).join("") ||
+    `<tr><td colspan="6" class="mute">No sources yet.</td></tr>`;
+}
+$("#srcRows").addEventListener("click", async e => {
+  const t = e.target.closest("button"); if (!t) return;
+  try {
+    if (t.dataset.del) { if (!confirm("Delete this source and its senders?")) return; await call("DELETE", `/sources/${t.dataset.del}`); }
+    else if (t.dataset.tog) { const s = S.sources.find(x => x.id === t.dataset.tog); await call("PATCH", `/sources/${s.id}`, {enabled: !s.enabled}); }
+    else if (t.dataset.ed) openDialog(S.sources.find(x => x.id === t.dataset.ed));
+    refresh();
+  } catch (err) { toast(err.message); }
+});
+$("#addSrc").onclick = () => openDialog();
+
+async function openDialog(src) {
+  S.editing = src || null;
+  if (!S.formats) S.formats = await call("GET", "/formats");
+  S.caps = await call("GET", "/capabilities");
+  const f = S.formats;
+  const types = {player: "Media player (files)", test: "Test pattern + 1 kHz tone"};
+  for (const k of ["screen", "webcam"]) if (S.caps[k] && S.caps[k].available) types[k] = k === "screen" ? "Screen capture" : "Webcam / capture card";
+  $("#fType").innerHTML = Object.entries(types).map(([k, v]) => `<option value="${k}">${v}</option>`).join("");
+  $("#fFmt").innerHTML = f.formats.map(x => `<option value="${x.id}">${esc(x.label)} — ${mbps(x.raw_mbps)} (JPEG XS ${mbps(x.jxs_mbps)})</option>`).join("");
+  const jxs = S.caps.jxs || {};
+  $("#fCodec").querySelector("[value=jxsv]").disabled = !jxs.available;
+  $("#fJxs").textContent = jxs.available ? "" : "JPEG XS unavailable: " + (jxs.reason || "");
+  $("#dlgTitle").textContent = src ? `Edit ${src.label}` : "Add source";
+  $("#fOk").textContent = src ? "Save" : "Create";
+  $("#fLabel").value = src ? src.label : "Player";
+  $("#fType").value = src ? src.type : "player";
+  $("#fV").checked = src ? !!src.video : true; $("#fA").checked = src ? !!src.audio : true;
+  $("#fV").disabled = $("#fA").disabled = !!src;
+  // default to the largest format that fits the link (uncompressed)
+  const link = f.link_mbps, budget = link ? link * 0.9 - (f.used_mbps || 0) : null;
+  let def = f.default;
+  if (budget) { const fit = f.formats.filter(x => x.raw_mbps <= budget); def = fit.length ? fit[fit.length - 1].id : f.formats[0].id; }
+  $("#fFmt").value = src && src.video ? src.video.format : def;
+  $("#fCodec").value = src && src.video ? src.video.codec : "raw";
+  $("#fVip").value = src && src.video ? src.video.dest_ip : ""; $("#fAip").value = src && src.audio ? src.audio.dest_ip : "";
+  $("#fCh").value = src && src.audio ? String(src.audio.channels) : "2";
+  $("#fErr").textContent = "";
+  syncDialog(); $("#dlg").showModal();
+}
+function syncDialog() {
+  document.querySelectorAll(".vrow").forEach(e => e.classList.toggle("hide", !$("#fV").checked));
+  document.querySelectorAll(".arow").forEach(e => e.classList.toggle("hide", !$("#fA").checked));
+  const f = S.formats, x = f.formats.find(x => x.id === $("#fFmt").value);
+  if (!x) return;
+  const need = $("#fCodec").value === "raw" ? x.raw_mbps : x.jxs_mbps;
+  const others = (f.used_mbps || 0) - (S.editing && S.editing.video ? S.editing.video.mbps : 0);
+  let msg = `Needs ${mbps(need)} on the network.`;
+  if (f.link_mbps) {
+    const free = f.link_mbps * 0.9 - others;
+    msg += ` ${f.interface} is a ${mbps(f.link_mbps)} link` + (others > 1 ? `, ${mbps(others)} already used.` : ".");
+    $("#fBw").className = "small " + (need > free ? "err" : "mute");
+    if (need > free) msg += " This will not fit: pick a smaller format" + ((S.caps.jxs || {}).available ? " or JPEG XS." : ".");
+  } else { $("#fBw").className = "small mute"; msg += " (link speed unknown)"; }
+  $("#fBw").textContent = msg;
+}
+["#fV", "#fA", "#fFmt", "#fCodec"].forEach(s => $(s).addEventListener("change", syncDialog));
+$("#fCancel").onclick = () => $("#dlg").close();
+$("#fOk").onclick = async () => {
+  const v = $("#fV").checked ? {format: $("#fFmt").value, codec: $("#fCodec").value} : null;
+  const a = $("#fA").checked ? {channels: +$("#fCh").value} : null;
+  if (v && $("#fVip").value.trim()) v.dest_ip = $("#fVip").value.trim();
+  if (a && $("#fAip").value.trim()) a.dest_ip = $("#fAip").value.trim();
+  const body = {label: $("#fLabel").value.trim() || "Player", source: {type: $("#fType").value}, video: v, audio: a};
+  try {
+    if (S.editing) {
+      const p = {label: body.label, video: v, audio: a};
+      if (S.editing.type !== body.source.type) p.source = body.source;
+      await call("PATCH", `/sources/${S.editing.id}`, p);
+    } else await call("POST", "/sources", body);
+    $("#dlg").close(); S.formats = null; refresh();
+  } catch (err) { $("#fErr").textContent = err.message; }
+};
+
+// ---------------------------------------------------------------- settings
+async function loadSettings() {
+  const s = S.settings = await call("GET", "/settings");
+  $("#ptpMode").innerHTML = Object.entries(s.ptp_modes).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
+  $("#ptpProfile").innerHTML = Object.entries(s.ptp_profiles).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
+  $("#ptpMode").value = s.ptp.mode; $("#ptpProfile").value = s.ptp.profile; $("#ptpDomain").value = s.ptp.domain;
+  $("#ptpP1").value = s.ptp.priority1; $("#ptpP2").value = s.ptp.priority2;
+  $("#nodeLabel").value = s.node.label; $("#regTo").value = s.node.register_to; $("#regUrl").value = s.node.registry_url || "";
+  $("#iface").innerHTML = s.interfaces.map(i => `<option value="${esc(i.name)}">${esc(i.name)} ${esc(i.ipv4 || "")}${i.speed ? " · " + mbps(i.speed) : ""}</option>`).join("");
+  $("#iface").value = s.interface;
+  $("#ptpMsg").textContent = s.ptp_message || "";
+  renderPtpStatus(s);
+  $("#libList").innerHTML = s.libraries.map(l => `<div>${l.available ? "✓" : "✗"} <b>${esc(l.name)}</b> <span class="mute">${esc(l.path)}</span></div>`).join("") || `<span class="mute">None</span>`;
+}
+function renderPtpStatus(s) {
+  const st = s.ptp_status || {};
+  const rows = [["ptp4l", st.service ? "running" : "stopped"], ["Port state", st.port_state], ["Grandmaster", st.gm_identity],
+    ["This clock", st.clock_identity], ["Offset", st.master_offset_ns != null ? st.master_offset_ns + " ns" : null]];
+  $("#ptpStatus").innerHTML = rows.map(([k, v]) => `<tr><td class="mute">${k}</td><td>${esc(v ?? "—")}</td></tr>`).join("");
+}
+$("#ptpApply").onclick = async () => {
+  $("#ptpMsg").textContent = "Applying…";
+  try {
+    const r = await call("PATCH", "/settings", {ptp: {mode: $("#ptpMode").value, profile: $("#ptpProfile").value, domain: +$("#ptpDomain").value, priority1: +$("#ptpP1").value, priority2: +$("#ptpP2").value}});
+    $("#ptpMsg").textContent = r.ptp_message; $("#ptpMsg").className = "small " + (r.ptp_ok ? "mute" : "err");
+  } catch (err) { $("#ptpMsg").textContent = err.message; }
+};
+$("#nodeSave").onclick = async () => {
+  try {
+    const r = await call("PATCH", "/settings", {node: {label: $("#nodeLabel").value, register_to: $("#regTo").value, registry_url: $("#regUrl").value}, interface: $("#iface").value});
+    $("#nodeMsg").textContent = r.restart_needed ? "Saved. Restart the container to apply." : "Saved.";
+  } catch (err) { $("#nodeMsg").textContent = err.message; }
+};
+$("#libSave").onclick = async () => {
+  const libs = $("#libExtra").value.split("\n").map(l => l.trim()).filter(Boolean).map(l => { const m = l.split("="); return m.length > 1 ? {name: m[0].trim(), path: m.slice(1).join("=").trim()} : {name: "", path: l}; });
+  try { await call("PATCH", "/settings", {libraries: libs}); toast("Libraries saved"); loadSettings(); S.lib = null; loadLibs(); } catch (err) { toast(err.message); }
+};
+
+// ---------------------------------------------------------------- refresh loop
+async function refresh() {
+  try {
+    S.sources = await call("GET", "/sources");
+    renderPlayers(); renderSources();
+  } catch (e) { $("#players").innerHTML = `<div class="card err">Cannot reach the server: ${esc(e.message)}</div>`; }
+}
+async function header() {
+  try {
+    const [s, f] = [await call("GET", "/settings"), await call("GET", "/formats")];
+    $("#title").textContent = s.node.label + " · Media Server";
+    document.title = s.node.label + " · ST2110 Media Server";
+    const st = s.ptp_status || {}, pill = $("#ptpPill");
+    if (s.ptp.mode === "off") { pill.textContent = "PTP off"; pill.className = "pill warn"; }
+    else if (!st.service) { pill.textContent = "PTP not running"; pill.className = "pill bad"; }
+    else if (st.is_gm) { pill.textContent = "PTP grandmaster"; pill.className = "pill ok"; }
+    else if (st.locked) { pill.textContent = `PTP locked ${st.master_offset_ns} ns`; pill.className = "pill ok"; }
+    else { pill.textContent = "PTP " + (st.port_state || "…"); pill.className = "pill warn"; }
+    const bw = $("#bwPill");
+    bw.textContent = `${f.interface}: ${mbps(f.used_mbps)}` + (f.link_mbps ? ` of ${mbps(f.link_mbps)}` : "");
+    bw.className = "pill " + (f.link_mbps && f.used_mbps > f.link_mbps * 0.9 ? "bad" : "");
+    if (S.settings && !$("#v-settings").classList.contains("hide")) renderPtpStatus(s);
+  } catch (e) {}
+}
+refresh(); loadLibs(); header();
+setInterval(refresh, 1000); setInterval(header, 4000);
+</script>
+</body>
+</html>

@@ -1,4 +1,4 @@
-"""Streams tab: create, edit, connect and monitor ST 2110-30/-40 senders and receivers."""
+"""Streams tab: create, edit, connect and monitor ST 2110 senders and receivers."""
 import time
 
 from PySide6.QtCore import Qt, QTimer
@@ -11,7 +11,8 @@ from ..anc import RATES
 from ..util import suggest_multicast
 from .common import error, make_table, selected_key, set_rows
 
-ESS_LABEL = {"audio": "Audio (2110-30)", "anc": "Ancillary (2110-40)"}
+ESS_LABEL = {"audio": "Audio (2110-30)", "anc": "Ancillary (2110-40)", "video": "Video (2110-20/-22)"}
+TX_ESSENCES = {k: v for k, v in ESS_LABEL.items() if k != "video"}   # video senders come from media sources
 
 
 class SenderDialog(QDialog):
@@ -21,7 +22,7 @@ class SenderDialog(QDialog):
         self.engine = engine
         f = QFormLayout(self)
         self.essence = QComboBox()
-        for k, v in ESS_LABEL.items():
+        for k, v in TX_ESSENCES.items():
             self.essence.addItem(v, k)
         self.label = QLineEdit(stream.label if stream else "")
         self.channels = QSpinBox(minimum=1, maximum=8, value=stream.d.get("channels", 2) if stream else 2)
@@ -43,7 +44,7 @@ class SenderDialog(QDialog):
         f.addRow("Frame rate", self.rate)
         f.addRow("User text", self.text)
         if stream:
-            self.essence.setCurrentIndex(list(ESS_LABEL).index(stream.essence))
+            self.essence.setCurrentIndex(list(TX_ESSENCES).index(stream.essence))
             self.essence.setEnabled(False)
             self.encoding.setCurrentText(stream.d.get("encoding", "L24"))
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -81,8 +82,9 @@ class ReceiverDialog(QDialog):
             self.essence.addItem(v, k)
         self.label = QLineEdit()
         self.label.setPlaceholderText("Audio receiver")
+        names = {"audio": "Audio receiver", "anc": "Ancillary receiver", "video": "Video receiver"}
         self.essence.currentIndexChanged.connect(
-            lambda: self.label.setPlaceholderText("Audio receiver" if self.essence.currentData() == "audio" else "Ancillary receiver"))
+            lambda: self.label.setPlaceholderText(names[self.essence.currentData()]))
         f.addRow("Essence", self.essence)
         f.addRow("Label", self.label)
         f.addRow(QLabel("Connect it afterwards with \"Connect from SDP…\" or from the NMOS Controller tab."))
@@ -176,6 +178,31 @@ class AncMonitor(QDialog):
             self._last_len = len(lines)
 
 
+class AddressDialog(QDialog):
+    """Multicast address/port of a media source's sender (its format is edited in the Media tab)."""
+
+    def __init__(self, parent, stream):
+        super().__init__(parent)
+        self.setWindowTitle(f"Edit {stream.label}")
+        f = QFormLayout(self)
+        self.dest_ip = QLineEdit(stream.dest_ip)
+        self.port = QSpinBox(minimum=1024, maximum=65535, value=stream.dest_port)
+        f.addRow("Multicast address", self.dest_ip)
+        f.addRow("UDP port", self.port)
+        f.addRow(QLabel("Format, codec and source are set in the Media tab."))
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        f.addRow(bb)
+
+
+def is_multicast(ip):
+    try:
+        return 224 <= int(ip.split(".")[0]) <= 239 and len(ip.split(".")) == 4
+    except ValueError:
+        return False
+
+
 class StreamsTab(QWidget):
     def __init__(self, studio):
         super().__init__()
@@ -186,7 +213,7 @@ class StreamsTab(QWidget):
         self.buttons = {}
         for key, text in [("add_tx", "Add sender…"), ("add_rx", "Add receiver…"), ("edit", "Edit…"),
                           ("toggle", "Enable / disable"), ("sdp", "Show SDP"), ("connect", "Connect from SDP…"),
-                          ("disconnect", "Disconnect"), ("monitor", "Monitor…"), ("remove", "Remove")]:
+                          ("disconnect", "Disconnect"), ("monitor", "Monitor / view…"), ("remove", "Remove")]:
             b = QPushButton(text)
             b.clicked.connect(getattr(self, "do_" + key))
             bar.addWidget(b)
@@ -204,7 +231,8 @@ class StreamsTab(QWidget):
         self.table.doubleClicked.connect(self._double)
         v.addWidget(self.table)
         hint = QLabel("Audio senders appear as PipeWire outputs (\"Audio/Sink\") named after the label; play audio to them "
-                      "from any app. Audio receivers appear as inputs. Map channels in the Channel Mapping tab.")
+                      "from any app. Audio receivers appear as inputs. Map channels in the Channel Mapping tab. "
+                      "Video senders (with their audio) come from media sources in the Media tab.")
         hint.setWordWrap(True)
         hint.setStyleSheet("color: gray")
         v.addWidget(hint)
@@ -221,6 +249,10 @@ class StreamsTab(QWidget):
         for s in sorted(self.engine.list(), key=lambda s: (s.kind != "sender", s.essence, s.label)):
             if s.essence == "audio":
                 fmt = f"{s.d.get('channels', 2)} ch · {s.d.get('encoding', 'L24')} · 48 kHz · 1 ms"
+            elif s.essence == "video":
+                vfm = s.video_format()
+                fmt = (f"{vfm.label} · {'JPEG XS' if s.d.get('codec') == 'jxsv' else 'uncompressed'} · "
+                       f"{s.mbps():,.0f} Mbit/s") if vfm else "–"
             else:
                 fmt = f"{s.d.get('anc_rate', '?')} fps · ATC" if s.kind == "sender" else "RFC 8331"
             if s.kind == "sender":
@@ -237,12 +269,13 @@ class StreamsTab(QWidget):
         s = self.current()
         b = self.buttons
         b["edit"].setEnabled(bool(s and s.kind == "sender"))
+        b["add_tx"].setToolTip("Audio or ancillary sender. Video senders: Media tab → Add source.")
         for k in ("toggle", "remove"):
             b[k].setEnabled(s is not None)
         b["sdp"].setEnabled(bool(s and (s.kind == "sender" or s.d.get("sdp"))))
         b["connect"].setEnabled(bool(s and s.kind == "receiver"))
         b["disconnect"].setEnabled(bool(s and s.kind == "receiver" and s.d.get("multicast_ip")))
-        b["monitor"].setEnabled(bool(s and s.kind == "receiver" and s.essence == "anc"))
+        b["monitor"].setEnabled(bool(s and s.kind == "receiver" and s.essence in ("anc", "video")))
 
     def _double(self):
         s = self.current()
@@ -250,7 +283,7 @@ class StreamsTab(QWidget):
             return
         if s.kind == "sender":
             self.do_edit()
-        elif s.essence == "anc":
+        elif s.essence == "anc" or (s.essence == "video" and s.d.get("multicast_ip")):
             self.do_monitor()
         else:
             self.do_connect()
@@ -260,8 +293,7 @@ class StreamsTab(QWidget):
         d = SenderDialog(self, self.engine)
         if d.exec():
             v = d.values()
-            if not v["dest_ip"].startswith(("224.", "225.", "226.", "227.", "228.", "229.", "230.", "231.",
-                                            "232.", "233.", "234.", "235.", "236.", "237.", "238.", "239.")):
+            if not is_multicast(v["dest_ip"]):
                 return error(self, "Destination must be a multicast address (224.0.0.0 – 239.255.255.255).")
             ess = v.pop("essence")
             label = v.pop("label")
@@ -278,6 +310,13 @@ class StreamsTab(QWidget):
         s = self.current()
         if not s or s.kind != "sender":
             return
+        if s.group:
+            d = AddressDialog(self, s)
+            if d.exec():
+                if not is_multicast(d.dest_ip.text().strip()):
+                    return error(self, "Destination must be a multicast address (224.0.0.0 – 239.255.255.255).")
+                self.engine.update(s.id, dest_ip=d.dest_ip.text().strip(), dest_port=d.port.value())
+            return
         d = SenderDialog(self, self.engine, s)
         if d.exec():
             v = d.values()
@@ -293,6 +332,27 @@ class StreamsTab(QWidget):
         if s:
             self.engine.update(s.id, enabled=not s.d.get("enabled", True))
 
+    def _connect_warn(self, s, sdp):
+        """For video: warn when the stream won't fit this computer's link."""
+        if s.essence != "video":
+            return True
+        from ..media import formats as vf
+        from ..sdp import parse_sdp
+        try:
+            info = parse_sdp(sdp)
+            fmt = vf.format_from_sdp(info)
+        except (ValueError, KeyError):
+            return True
+        need = fmt.mbps("raw" if (info["encoding"] or "").lower() == "raw" else "jxsv")
+        link = self.engine.link_mbps()
+        if link and need > link * 0.9:
+            from PySide6.QtWidgets import QMessageBox
+            return QMessageBox.question(
+                self, "Not enough bandwidth",
+                f"This video needs {need:,.0f} Mbit/s but {self.studio.cfg['interface']} is a {link:,} Mbit/s link: "
+                f"it will arrive broken (or swamp the link).\n\nConnect anyway?") == QMessageBox.Yes
+        return True
+
     def do_sdp(self):
         s = self.current()
         if not s:
@@ -306,6 +366,8 @@ class StreamsTab(QWidget):
             return
         d = SdpDialog(self, f"Connect {s.label}", s.d.get("sdp") or "", editable=True, engine=self.engine)
         if d.exec():
+            if not self._connect_warn(s, d.edit.toPlainText()):
+                return
             try:
                 self.engine.connect_receiver(s.id, d.edit.toPlainText())
             except (ValueError, KeyError, IndexError) as e:
@@ -320,9 +382,18 @@ class StreamsTab(QWidget):
         s = self.current()
         if s and s.essence == "anc" and s.kind == "receiver":
             AncMonitor(self, self.engine, s.id).show()
+        elif s and s.essence == "video" and s.kind == "receiver":
+            from .media import VideoWindow
+            VideoWindow.show_for(self.engine, s.id)
 
     def do_remove(self):
         s = self.current()
         if s:
+            if s.group:
+                from PySide6.QtWidgets import QMessageBox
+                g = self.engine.groups.get(s.group)
+                if QMessageBox.question(self, "Remove", f"This sender belongs to the media source "
+                                        f"“{g.label if g else '?'}”. Remove the source and all its senders?") != QMessageBox.Yes:
+                    return
             self.engine.remove(s.id)
             self.refresh()

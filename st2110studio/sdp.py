@@ -1,4 +1,4 @@
-"""SDP generation and parsing for ST 2110-30 (audio) and ST 2110-40 (ancillary)."""
+"""SDP generation and parsing for ST 2110-20/-22 (video), -30 (audio) and -40 (ancillary)."""
 import re
 
 
@@ -68,7 +68,7 @@ def parse_sdp(text):
     """
     res = {"media": None, "port": None, "payload": None, "dest_ip": None, "source_ip": None,
            "encoding": None, "rate": None, "channels": 1, "ptime": None, "name": "",
-           "did_sdids": [], "framerate": None, "ts_refclk": None, "origin_ip": None}
+           "did_sdids": [], "framerate": None, "ts_refclk": None, "origin_ip": None, "fmtp": {}}
     session_c = None
     in_media = False
     for raw in text.replace("\r\n", "\n").split("\n"):
@@ -114,6 +114,12 @@ def parse_sdp(text):
                 if len(parts) >= 6:
                     res["source_ip"] = parts[5]
             elif v.startswith("fmtp:"):
+                body = v.split(None, 1)[1] if " " in v else ""
+                for part in body.split(";"):
+                    if "=" in part:
+                        k, _, val = part.strip().partition("=")
+                        if k != "DID_SDID":
+                            res["fmtp"][k.strip()] = val.strip()
                 for m in re.finditer(r"DID_SDID=\{0x([0-9A-Fa-f]+),\s*0x([0-9A-Fa-f]+)\}", v):
                     res["did_sdids"].append((int(m.group(1), 16), int(m.group(2), 16)))
                 m = re.search(r"exactframerate=([\d/]+)", v)
@@ -126,3 +132,31 @@ def parse_sdp(text):
     if not res["source_ip"]:
         res["source_ip"] = res["origin_ip"]
     return res
+
+
+def _rate_str(rate):
+    """Fraction -> '25' or '30000/1001' (SDP exactframerate)."""
+    return f"{rate.numerator}" if rate.denominator == 1 else f"{rate.numerator}/{rate.denominator}"
+
+
+def build_video_sdp(*, sess_id, version, src_ip, name, dest_ip, port, fmt, codec="raw", payload=96,
+                    ptp=None, ttl=32, jxs_bpp=3.0):
+    """ST 2110-20 (codec 'raw', RFC 4175) or ST 2110-22 (codec 'jxsv', RFC 9134) video SDP.
+    fmt: media.formats.VideoFormat."""
+    lines = _header(sess_id, version, src_ip, name)
+    lines += [f"m=video {port} RTP/AVP {payload}", f"c=IN IP4 {dest_ip}/{ttl}"]
+    common = (f"sampling=YCbCr-4:2:2; width={fmt.width}; height={fmt.height}; "
+              f"exactframerate={_rate_str(fmt.rate)}; depth={fmt.depth}; TCS=SDR; colorimetry=BT709")
+    if codec == "raw":
+        lines += [f"a=source-filter: incl IN IP4 {dest_ip} {src_ip}",
+                  f"a=rtpmap:{payload} raw/90000",
+                  f"a=fmtp:{payload} {common}; PM=2110GPM; SSN=ST2110-20:2017; TP=2110TPW; "]
+    else:
+        kbps = int(fmt.width * fmt.height * jxs_bpp * float(fmt.rate) / 1000)
+        lines.insert(len(lines) - 1, f"b=AS:{kbps}")
+        lines += [f"a=source-filter: incl IN IP4 {dest_ip} {src_ip}",
+                  f"a=rtpmap:{payload} jxsv/90000",
+                  f"a=fmtp:{payload} packetmode=0; profile=High444.12; level=2k-1; sublevel=Sublev3bpp; "
+                  f"{common}; SSN=ST2110-22:2019; TP=2110TPNL; "]
+    lines += [_ts_refclk(ptp), "a=mediaclk:direct=0"]
+    return "\r\n".join(lines) + "\r\n"
