@@ -14,8 +14,16 @@ def main():
     args = ap.parse_args()
     setup_logging(args.verbose)
 
-    from .core import Studio
-    studio = Studio(args.config)
+    from .core import AlreadyRunning, Studio
+    try:
+        studio = Studio(args.config)
+    except AlreadyRunning as e:
+        print(e, file=sys.stderr)
+        if not args.headless:
+            from PySide6.QtWidgets import QApplication, QMessageBox
+            app = QApplication(sys.argv)
+            QMessageBox.information(None, "ST2110 Studio", f"{e}\nSwitch to its window instead.")
+        return 1
 
     if args.headless:
         import threading

@@ -1,6 +1,9 @@
 """Studio: builds and owns every subsystem (engine, HTTP server, NMOS APIs, registry)."""
+import fcntl
 import logging
+import os
 
+from . import audio as _audio
 from .config import Config
 from .engine import Engine
 from .httpd import Router, Server
@@ -12,8 +15,28 @@ from .registry import Registry
 log = logging.getLogger("studio")
 
 
+class AlreadyRunning(RuntimeError):
+    pass
+
+
+def acquire_instance_lock():
+    """Hold an exclusive lock for this process's lifetime. Only one Studio may run per user:
+    a second one would clean up the first one's PipeWire processes and fight over its port."""
+    os.makedirs(_audio.RUNTIME_DIR, exist_ok=True)
+    fd = os.open(os.path.join(_audio.RUNTIME_DIR, "instance.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise AlreadyRunning("ST2110 Studio is already running.") from None
+    os.ftruncate(fd, 0)
+    os.write(fd, str(os.getpid()).encode())
+    return fd
+
+
 class Studio:
     def __init__(self, config_path=None):
+        self._lock_fd = acquire_instance_lock()
         self.cfg = Config(config_path) if config_path else Config()
         self.engine = Engine(self.cfg)
         self.router = Router()
