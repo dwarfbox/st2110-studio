@@ -40,6 +40,17 @@ def http_json(method, url, body=None, timeout=3):
         return status, raw
 
 
+def _url_key(url):
+    """Sort key for a registry URL: numeric IPv4 address, then port."""
+    hostport = url.split("://", 1)[-1].split("/", 1)[0]
+    host, _, port = hostport.rpartition(":")
+    try:
+        ip = tuple(int(x) for x in host.split("."))
+    except ValueError:
+        ip = (999,)
+    return ip, int(port or 0)
+
+
 class NmosNode:
     def __init__(self, engine, config, port):
         self.engine = engine
@@ -252,12 +263,16 @@ class NmosNode:
                           ("_nmos-register._tcp.local.", "_nmos-query._tcp.local.")]
 
     def registries(self, kind="registration"):
-        """Discovered registries of a kind, best (lowest pri) first, deduplicated by URL."""
+        """Discovered registries of a kind, best first, deduplicated by URL.
+
+        Lowest `pri` wins. Ties are broken by address, never by "is it mine", so every node on
+        the network picks the same registry instead of each registering with its own.
+        """
         seen = {}
         for v in self.discovered.values():
             if v["kind"] == kind and v["url"] not in seen:
                 seen[v["url"]] = v
-        return sorted(seen.values(), key=lambda v: (v["pri"], not v["local"]))
+        return sorted(seen.values(), key=lambda v: (v["pri"], _url_key(v["url"])))
 
     # ------------------------------------------------------------ registration client
     def choose_registry(self):
