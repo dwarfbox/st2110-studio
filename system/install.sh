@@ -13,14 +13,14 @@ set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo "Run with sudo"; exit 1; }
 U="${SUDO_USER:?run via sudo from your user account}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-command -v ptp4l >/dev/null || { echo "ptp4l not found: install linuxptp first"; exit 1; }
+PTP4L="$(command -v ptp4l)" || { echo "ptp4l not found: install linuxptp first"; exit 1; }   # /usr/bin on Arch, /usr/sbin on Debian/Ubuntu/Mint
 
 install -Dm755 "$HERE/st2110-set-tai-offset.py" /usr/local/bin/st2110-set-tai-offset
 install -Dm755 "$HERE/st2110-ptp-discover.py"   /usr/local/bin/st2110-ptp-discover
 install -d -o "$U" -m 755 /etc/st2110
 [[ -f /etc/st2110/ptp4l.conf ]] || install -o "$U" -m 644 /dev/null /etc/st2110/ptp4l.conf
 
-cat > /etc/systemd/system/st2110-ptp4l.service <<'EOF'
+cat > /etc/systemd/system/st2110-ptp4l.service <<EOF
 [Unit]
 Description=ST2110 Studio PTP (ptp4l)
 After=network-online.target
@@ -29,7 +29,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 ExecStartPre=/usr/local/bin/st2110-set-tai-offset
-ExecStart=/usr/bin/ptp4l -f /etc/st2110/ptp4l.conf -m
+ExecStart=${PTP4L} -f /etc/st2110/ptp4l.conf -m
 Restart=on-failure
 RestartSec=2
 EOF

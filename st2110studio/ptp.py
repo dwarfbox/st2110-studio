@@ -178,7 +178,16 @@ class PtpManager:
             run(["systemctl", "stop", UNIT])
             run(["systemctl", "start", "systemd-timesyncd.service"])
             return True, "PTP stopped; NTP (systemd-timesyncd) re-enabled."
-        from .util import interface_info
+        from .util import interface_info, missing_software_ts
+        missing = missing_software_ts(iface)
+        if missing:
+            # ptp4l would exit at once ("does not support requested timestamping mode") and keep
+            # restarting while NTP is off. Undo any earlier attempt and leave NTP in charge.
+            run(["systemctl", "stop", UNIT])
+            run(["systemctl", "start", "systemd-timesyncd.service"])
+            return False, (f"PTP not started: {iface} can't do software timestamping "
+                           f"(missing {', '.join(missing)}), which ptp4l needs. Wi-Fi drivers often "
+                           f"lack it; use a wired interface. NTP keeps the clock.")
         conf = build_ptp4l_conf(iface=iface, mode=mode, domain=int(p["domain"]), profile=p["profile"],
                                 priority1=int(p["priority1"]), priority2=int(p["priority2"]),
                                 hw_timestamping=False and interface_info(iface)["phc"])

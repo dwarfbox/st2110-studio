@@ -101,6 +101,36 @@ def list_interfaces():
     return res
 
 
+def timestamping_caps(name):
+    """Timestamping capabilities `ethtool -T` reports for an interface, e.g. {'software-transmit',
+    'software-receive', 'software-system-clock'}. None if unknown (no ethtool, or the query failed)."""
+    rc, out, _ = run(["ethtool", "-T", name])
+    if rc != 0:
+        return None
+    caps, in_caps = set(), False
+    for line in out.splitlines():
+        if line.startswith("Capabilities:"):
+            in_caps = True
+        elif in_caps:
+            if not line[:1].isspace():
+                break
+            if line.strip():
+                caps.add(line.split()[0])
+    return caps
+
+
+# ptp4l's software timestamping needs all three (SOF_TIMESTAMPING_{TX,RX}_SOFTWARE + SOFTWARE).
+SOFTWARE_TS_CAPS = ("software-transmit", "software-receive", "software-system-clock")
+
+
+def missing_software_ts(name):
+    """Capabilities ptp4l's software mode needs that this interface lacks ([] if fine or unknown)."""
+    caps = timestamping_caps(name)
+    if caps is None:
+        return []
+    return [c for c in SOFTWARE_TS_CAPS if c not in caps]
+
+
 def default_interface():
     rc, out, _ = run(["ip", "-j", "route", "show", "default"])
     if rc == 0:
