@@ -1,9 +1,18 @@
-"""Channel Mapping tab (IS-08): route input channels to output channels."""
+"""Channel Mapping tab (IS-08): route input channels to output channels, as a node graph or a list."""
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import (QComboBox, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton,
-                               QScrollArea, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QButtonGroup, QComboBox, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton,
+                               QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
 from .common import run_async
+from .graph import RoutingGraph
+
+GRAPH_HELP = ("Drag from an input channel (left: receivers, local input) to an output channel (right: senders, "
+              "local output) to route it. Each output channel takes one input, so a new wire replaces the old one. "
+              "Double-click a wire or select it and press Delete to disconnect. Right-click a node to route or "
+              "clear all its channels. Ctrl+wheel zooms, middle-drag pans. Changes apply immediately.")
+LIST_HELP = ("IS-08 channel mapping. Each output channel takes one input channel. Inputs are ST 2110 receivers "
+             "and your local audio input; outputs are ST 2110 senders and your local audio output. "
+             "NMOS controllers can change this too.")
 
 
 class MappingTab(QWidget):
@@ -13,35 +22,61 @@ class MappingTab(QWidget):
         self.engine = studio.engine
         v = QVBoxLayout(self)
         top = QHBoxLayout()
-        info = QLabel("IS-08 channel mapping. Each output channel takes one input channel. Inputs are ST 2110 receivers "
-                      "and your local audio input; outputs are ST 2110 senders and your local audio output. "
-                      "NMOS controllers can change this too.")
-        info.setWordWrap(True)
+        self.info = QLabel(GRAPH_HELP)
+        self.info.setWordWrap(True)
+        self.graph_btn = QPushButton("Graph")
+        self.list_btn = QPushButton("List")
+        self.views = QButtonGroup(self)
+        for i, b in enumerate((self.graph_btn, self.list_btn)):
+            b.setCheckable(True)
+            self.views.addButton(b, i)
+        self.graph_btn.setChecked(True)
+        self.views.idClicked.connect(self.show_view)
         refresh = QPushButton("Reload")
-        refresh.clicked.connect(self.rebuild)
+        refresh.clicked.connect(self.reload)
         self.apply_btn = QPushButton("Apply")
         self.apply_btn.clicked.connect(self.apply)
-        top.addWidget(info, 1)
+        self.apply_btn.setVisible(False)
+        top.addWidget(self.info, 1)
+        top.addWidget(self.graph_btn)
+        top.addWidget(self.list_btn)
+        top.addSpacing(12)
         top.addWidget(refresh)
         top.addWidget(self.apply_btn)
         v.addLayout(top)
         self.status = QLabel()
         v.addWidget(self.status)
+        self.graph = RoutingGraph(studio)
+        self.graph.status.connect(self.status.setText)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
-        v.addWidget(self.scroll, 1)
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.graph)
+        self.stack.addWidget(self.scroll)
+        v.addWidget(self.stack, 1)
         self.combos = {}       # (output_id, ch) -> combo
         self._sig = None
         self.timer = QTimer(self, interval=2000, timeout=self._maybe_rebuild)
         self.timer.start()
-        self.rebuild()
+
+    def show_view(self, idx):
+        self.stack.setCurrentIndex(idx)
+        self.apply_btn.setVisible(idx == 1)
+        self.info.setText(GRAPH_HELP if idx == 0 else LIST_HELP)
+        self.reload()
+
+    def reload(self):
+        if self.stack.currentIndex() == 0:
+            self.graph.refresh(force=True)
+        else:
+            self.rebuild()
 
     def _signature(self, ins, outs):
         return (tuple((k, len(v["ports"])) for k, v in sorted(ins.items())),
                 tuple((k, len(v["ports"])) for k, v in sorted(outs.items())))
 
     def _maybe_rebuild(self):
-        if not self.isVisible():
+        if not self.scroll.isVisible():
             return
 
         def got(res):
