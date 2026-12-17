@@ -7,12 +7,24 @@ registry and controller) and **PTP** control (follow a grandmaster or be one).
 No extra Python packages are needed beyond what's installed: PySide6, python-zeroconf,
 PipeWire, linuxptp.
 
+## Get it
+
+```bash
+git clone https://github.com/dwarfbox/st2110-studio.git
+cd st2110-studio
+```
+
+Needs: `python-pyside6`, `python-zeroconf`, `pipewire`, `linuxptp` (for PTP).
+
 ## Run
 
 ```bash
 ./st2110-studio            # GUI
 ./st2110-studio --headless # no GUI, NMOS APIs still served
 ```
+
+To add it to your application menu (KDE etc.), run `./install-desktop.sh` from wherever you
+cloned it (`./install-desktop.sh --remove` to undo).
 
 Settings and streams are stored in `~/.config/st2110-studio/config.json`.
 
