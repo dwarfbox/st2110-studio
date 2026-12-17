@@ -25,6 +25,34 @@ def _q(s):
     return '"' + str(s).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def parse_pw_dump(text):
+    """pw-dump's objects as one list. When the graph changes while it runs (a stream starting,
+    a level meter updating), pw-dump 1.0 prints extra JSON arrays with the changes after the
+    first one, so the output is not a single JSON document. Read them all and merge by id:
+    later entries replace earlier ones, and an entry with "info": null means removed."""
+    dec = json.JSONDecoder()
+    objs, i, n = {}, 0, len(text)
+    while i < n:
+        while i < n and text[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        try:
+            part, i = dec.raw_decode(text, i)
+        except ValueError:
+            break
+        for o in part if isinstance(part, list) else []:
+            if not isinstance(o, dict) or "id" not in o:
+                continue
+            if o.get("info") is None and o.get("type") is None:
+                objs.pop(o["id"], None)
+            elif o["id"] in objs and o.get("type") is None:
+                objs[o["id"]].update({k: v for k, v in o.items() if v is not None})
+            else:
+                objs[o["id"]] = o
+    return list(objs.values())
+
+
 class PwProcess:
     """A supervised `pipewire -c <conf>` child process."""
 
@@ -79,7 +107,10 @@ context.objects = [
        priority.driver = 100000
        clock.name      = "clock.system.st2110studio"
        clock.id        = tai
-       resync.ms       = 1.5
+       # How far the driver may drift from CLOCK_TAI before it resets. 1.5 ms was too tight
+       # without real-time scheduling: late timer wake-ups (powersave CPUs, no RT priority)
+       # tripped it hundreds of times a minute, and every reset glitched the streams.
+       resync.ms       = 10
        object.export   = true
      }}
   }}
@@ -184,6 +215,7 @@ class AudioEngine:
         self.procs = {}          # stream id -> PwProcess
         self.lock = threading.RLock()
         self._ports_cache = (0, None)
+        self._devices = {}       # hardware audio nodes, refreshed with the port cache
 
     @staticmethod
     def kill_leftovers():
@@ -248,12 +280,10 @@ class AudioEngine:
         rc, out, _ = run(["pw-dump"], timeout=5)
         res = {}
         if rc == 0:
-            try:
-                objs = json.loads(out)
-            except ValueError:
-                objs = []
+            objs = parse_pw_dump(out)
             nodes = {o["id"]: o["info"]["props"].get("node.name")
                      for o in objs if o.get("type") == "PipeWire:Interface:Node" and o.get("info")}
+            self._devices = self._hardware_nodes(objs)
             ports = []
             for o in objs:
                 if o.get("type") != "PipeWire:Interface:Port" or not o.get("info"):
@@ -270,6 +300,35 @@ class AudioEngine:
                 res.setdefault(node, {"in": [], "out": []})[d].append(name)
         self._ports_cache = (time.time(), res)
         return res
+
+    @staticmethod
+    def _hardware_nodes(objs):
+        """{node.name: {description, nick, api, dirs}} for audio nodes backed by a device
+        (sound cards, USB interfaces, Bluetooth, ...), not apps, virtual sinks or our own streams."""
+        res = {}
+        for o in objs:
+            if o.get("type") != "PipeWire:Interface:Node" or not o.get("info"):
+                continue
+            p = o["info"]["props"]
+            name, mc, api = p.get("node.name") or "", p.get("media.class") or "", p.get("device.api")
+            if not api or api == "aes67" or name.startswith("st2110") or "Virtual" in mc:
+                continue
+            if not p.get("device.id") and api not in ("alsa", "bluez5", "jack"):
+                continue
+            dirs = set()
+            if mc in ("Audio/Source", "Audio/Duplex"):
+                dirs.add("in")      # the device captures: an input to the routing matrix
+            if mc in ("Audio/Sink", "Audio/Duplex"):
+                dirs.add("out")
+            if dirs:
+                res[name] = {"description": p.get("node.description") or name,
+                             "nick": p.get("node.nick") or "", "api": api, "dirs": dirs}
+        return res
+
+    def devices(self, max_age=1.0):
+        """Hardware audio nodes currently in the graph (see _hardware_nodes)."""
+        self.ports(max_age)
+        return dict(self._devices)
 
     def links(self):
         """Set of (out 'node:port', in 'node:port')."""

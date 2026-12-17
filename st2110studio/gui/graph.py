@@ -26,7 +26,8 @@ ROW_GAP = 28
 KIND_COLORS = {
     "rx": QColor(58, 123, 213),      # ST 2110 receivers (network in)
     "tx": QColor(76, 154, 42),       # ST 2110 senders (network out)
-    "local": QColor(120, 128, 134),  # local audio devices
+    "local": QColor(120, 128, 134),  # system default input/output
+    "hw": QColor(142, 84, 176),      # hardware devices: sound cards, USB interfaces, Bluetooth
 }
 WIRE = QColor(240, 138, 36)
 WIRE_HOT = QColor(255, 200, 40)
@@ -39,6 +40,8 @@ def _kind(io_id):
         return "rx"
     if io_id.startswith("tx-"):
         return "tx"
+    if io_id.startswith(("hw-in-", "hw-out-")):
+        return "hw"
     return "local"
 
 

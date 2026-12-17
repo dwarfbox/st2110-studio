@@ -193,7 +193,13 @@ class StreamsTab(QWidget):
             self.buttons[key] = b
         bar.addStretch(1)
         v.addLayout(bar)
-        self.table = make_table(["Direction", "Essence", "Label", "Format", "Address", "Status"], stretch_col=5)
+        self.table = make_table(["Direction", "Essence", "Label", "Format", "Address", "Status", "Network stats"],
+                                stretch_col=6)
+        self.table.horizontalHeaderItem(6).setToolTip(
+            "Jitter: RFC 3550 interarrival jitter (p-p = spread of transit over the last second).\n"
+            "Wander: peak-to-peak of the 1-second mean transit over the last 60 s.\n"
+            "Drift: slope of that mean (ppm). Transit: arrival time minus the RTP timestamp's TAI time\n"
+            "(network delay + clock offset; needs PTP). Senders are measured through multicast loopback.")
         self.table.itemSelectionChanged.connect(self._sync_buttons)
         self.table.doubleClicked.connect(self._double)
         v.addWidget(self.table)
@@ -222,7 +228,7 @@ class StreamsTab(QWidget):
             else:
                 addr = f"{s.d.get('multicast_ip')}:{s.d.get('port')}" if s.d.get("multicast_ip") else "–"
             rows.append(["Sender" if s.kind == "sender" else "Receiver", ESS_LABEL[s.essence], s.label, fmt, addr,
-                         self.engine.status_text(s)])
+                         self.engine.status_text(s), self.engine.stats_text(s)])
             keys.append(s.id)
         set_rows(self.table, rows, keys)
         self._sync_buttons()

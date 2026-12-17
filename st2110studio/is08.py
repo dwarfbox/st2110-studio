@@ -1,10 +1,15 @@
 """NMOS IS-08 Channel Mapping API v1.0, applied as PipeWire port links.
 
-Inputs:  every audio receiver (its PipeWire source ports) + the local audio input device.
-Outputs: every audio sender (its PipeWire sink ports) + the local audio output device.
+Inputs:  every audio receiver (its PipeWire source ports), the system default input, and every
+         hardware capture device PipeWire knows (sound cards, USB interfaces, Bluetooth).
+Outputs: every audio sender (its PipeWire sink ports), the system default output, and every
+         hardware playback device.
+Hardware devices get ids derived from their PipeWire node name ("hw-in-…" / "hw-out-…"), so the
+same device keeps its id (and its routes) across restarts and re-plugging.
 A reconcile loop keeps the links in place when streams restart.
 """
 import copy
+import hashlib
 import logging
 import threading
 
@@ -14,6 +19,20 @@ from .util import new_id, nmos_version, tai_from_version, tai_ns
 log = logging.getLogger("is08")
 BASE = "/x-nmos/channelmapping/v1.0"
 LOCAL_IN, LOCAL_OUT = "local-in", "local-out"
+HW_IN, HW_OUT = "hw-in-", "hw-out-"
+API_LABEL = {"alsa": "sound card", "bluez5": "Bluetooth", "jack": "JACK"}
+
+
+def _hw_id(prefix, node_name):
+    return prefix + hashlib.sha1(node_name.encode()).hexdigest()[:10]
+
+
+def _chan_label(port):
+    """'capture_FL' / 'playback_AUX3' -> 'FL' / 'AUX3'."""
+    for pre in ("capture_", "playback_", "input_", "output_"):
+        if port.startswith(pre):
+            return port[len(pre):]
+    return port
 
 
 class ChannelMapper:
@@ -44,8 +63,35 @@ class ChannelMapper:
         dev = self.engine.audio.default_device("source")
         if dev:
             p = ports.get(dev, {}).get("out", [])
-            res[LOCAL_IN] = {"name": "Local audio input", "description": dev, "parent": {"type": None, "id": None},
-                             "node": dev, "channels": p, "ports": p}
+            res[LOCAL_IN] = {"name": "System default input", "description": self._dev_desc(dev),
+                             "parent": {"type": None, "id": None},
+                             "node": dev, "channels": [_chan_label(x) for x in p], "ports": p}
+        res.update(self._hardware("in", ports))
+        return res
+
+    def _dev_desc(self, node):
+        d = self.engine.audio.devices().get(node)
+        return d["description"] if d else node
+
+    def _hardware(self, direction, ports):
+        """Hardware devices as IS-08 inputs (direction 'in', capture) or outputs ('out', playback)."""
+        res = {}
+        pdir = "out" if direction == "in" else "in"     # a capture device has output ports
+        for node, d in sorted(self.engine.audio.devices().items(), key=lambda kv: kv[1]["description"]):
+            if direction not in d["dirs"]:
+                continue
+            p = ports.get(node, {}).get(pdir, [])
+            kind = API_LABEL.get(d["api"], d["api"])
+            entry = {"name": d["description"],
+                     "description": f"{kind} {'capture' if direction == 'in' else 'playback'}"
+                                    f"{' · ' + d['nick'] if d['nick'] and d['nick'] != d['description'] else ''}",
+                     "node": node, "channels": [_chan_label(x) for x in p], "ports": p, "hardware": True}
+            if direction == "in":
+                entry["parent"] = {"type": None, "id": None}
+                res[_hw_id(HW_IN, node)] = entry
+            else:
+                entry["source_id"] = None
+                res[_hw_id(HW_OUT, node)] = entry
         return res
 
     def outputs(self):
@@ -59,8 +105,9 @@ class ChannelMapper:
         dev = self.engine.audio.default_device("sink")
         if dev:
             p = ports.get(dev, {}).get("in", [])
-            res[LOCAL_OUT] = {"name": "Local audio output", "description": dev, "source_id": None,
-                              "node": dev, "channels": p, "ports": p}
+            res[LOCAL_OUT] = {"name": "System default output", "description": self._dev_desc(dev),
+                              "source_id": None, "node": dev, "channels": [_chan_label(x) for x in p], "ports": p}
+        res.update(self._hardware("out", ports))
         return res
 
     def active_map(self):

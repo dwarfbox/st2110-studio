@@ -6,12 +6,16 @@ import time
 from . import audio as audio_mod
 from .anc import AncReceiver, AncSender, RATES
 from .ptp import PtpManager
+from .rtpstats import RtpMonitor
 from .sdp import build_anc_sdp, build_audio_sdp, parse_sdp
 from .util import interface_info, new_id, nmos_version, suggest_multicast
 
 log = logging.getLogger("engine")
 
 ESSENCES = ("audio", "anc")
+# Receiver playout buffer. 3 ms suits a dedicated real-time box; a desktop or laptop without
+# real-time scheduling needs room for late wake-ups. A stream can override it with "latency_ms".
+RECEIVER_LATENCY_MS = 10
 
 
 class Stream:
@@ -21,6 +25,7 @@ class Stream:
         self.d = d
         self.version = nmos_version()
         self.anc = None            # AncSender / AncReceiver
+        self.mon = None            # RtpMonitor (audio streams): jitter, wander, loss
         self.error = ""
         self.started_at = 0
         self.activation = {"mode": None, "requested_time": None, "activation_time": None}
@@ -134,6 +139,9 @@ class Engine:
         return s.anc is not None
 
     def _stop_stream(self, s):
+        if s.mon:
+            s.mon.stop()
+            s.mon = None
         if s.essence == "audio":
             self.audio.stop_stream(s.id)
         if s.anc:
@@ -157,12 +165,18 @@ class Engine:
                     port=s.dest_port, channels=s.channels, encoding=s.encoding, ptime=1,
                     payload=97, ttl=s.d.get("ttl", 32), channel_names=s.channel_labels(), ts_refclk=ts)
                 self.audio.start_stream(s.id, conf)
+                s.mon = RtpMonitor(group=s.dest_ip, port=s.dest_port, ifname=ifc["name"], ifaddr=ifc["ipv4"])
+                s.mon.start()
             elif s.essence == "audio":
                 conf = audio_mod.receiver_conf(
                     node_name=s.node_name, label=s.label, ifname=ifc["name"], source_ip=s.multicast_ip,
                     port=s.port, channels=s.channels, encoding=s.d.get("encoding", "L24"),
-                    channel_names=s.channel_labels(), latency_ms=s.d.get("latency_ms", 3))
+                    channel_names=s.channel_labels(),
+                    latency_ms=s.d.get("latency_ms", RECEIVER_LATENCY_MS))
                 self.audio.start_stream(s.id, conf)
+                s.mon = RtpMonitor(group=s.multicast_ip, port=s.port, ifname=ifc["name"], ifaddr=ifc["ipv4"],
+                                   source=s.d.get("source_ip"))
+                s.mon.start()
             elif s.kind == "sender":
                 s.anc = AncSender(dest_ip=s.dest_ip, port=s.dest_port, ifaddr=ifc["ipv4"],
                                   rate=s.anc_rate, text=s.d.get("anc_text", ""), ttl=s.d.get("ttl", 32))
@@ -285,6 +299,14 @@ class Engine:
         return build_anc_sdp(sess_id=sess_id, version=ver, src_ip=ifc["ipv4"], name=s.label,
                              dest_ip=s.dest_ip, port=s.dest_port, did_sdids=did_sdids,
                              rate_num=r.numerator, rate_den=r.denominator, ptp=ref, ttl=s.d.get("ttl", 32))
+
+    def stats(self, s):
+        """RtpMonitor snapshot for a running audio stream, else None."""
+        return s.mon.snapshot() if s.mon else None
+
+    def stats_text(self, s):
+        from .rtpstats import summary
+        return summary(self.stats(s), s.kind) if s.mon else ""
 
     def status_text(self, s):
         r = self.is_running(s)
