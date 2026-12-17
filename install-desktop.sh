@@ -20,7 +20,7 @@ Exec="$DIR/st2110-studio"
 Path=$DIR
 Icon=audio-card
 Terminal=false
-Categories=AudioVideo;Audio;Network;
+Categories=AudioVideo;Audio;
 Keywords=ST2110;AES67;NMOS;PTP;RTP;broadcast;
 StartupWMClass=st2110-studio
 EOF
