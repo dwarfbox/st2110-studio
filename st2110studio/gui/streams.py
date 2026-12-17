@@ -1,0 +1,322 @@
+"""Streams tab: create, edit, connect and monitor ST 2110-30/-40 senders and receivers."""
+import time
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
+                               QLabel, QLineEdit, QListWidget, QPlainTextEdit, QPushButton, QSpinBox,
+                               QVBoxLayout, QWidget, QApplication)
+
+from ..anc import RATES
+from ..util import suggest_multicast
+from .common import error, make_table, selected_key, set_rows
+
+ESS_LABEL = {"audio": "Audio (2110-30)", "anc": "Ancillary (2110-40)"}
+
+
+class SenderDialog(QDialog):
+    def __init__(self, parent, engine, stream=None):
+        super().__init__(parent)
+        self.setWindowTitle("Edit sender" if stream else "Add sender")
+        self.engine = engine
+        f = QFormLayout(self)
+        self.essence = QComboBox()
+        for k, v in ESS_LABEL.items():
+            self.essence.addItem(v, k)
+        self.label = QLineEdit(stream.label if stream else "")
+        self.channels = QSpinBox(minimum=1, maximum=8, value=stream.d.get("channels", 2) if stream else 2)
+        self.encoding = QComboBox()
+        self.encoding.addItems(["L24", "L16"])
+        self.dest_ip = QLineEdit(stream.dest_ip if stream else suggest_multicast(engine.used_multicast()))
+        self.port = QSpinBox(minimum=1024, maximum=65535, value=stream.dest_port if stream else 5004)
+        self.rate = QComboBox()
+        self.rate.addItems(list(RATES))
+        self.rate.setCurrentText(stream.d.get("anc_rate", "25") if stream else "25")
+        self.text = QLineEdit(stream.d.get("anc_text", "") if stream else "")
+        self.text.setPlaceholderText("optional text sent as DID 0x51/SDID 0x01")
+        f.addRow("Essence", self.essence)
+        f.addRow("Label", self.label)
+        f.addRow("Channels", self.channels)
+        f.addRow("Encoding", self.encoding)
+        f.addRow("Multicast address", self.dest_ip)
+        f.addRow("UDP port", self.port)
+        f.addRow("Frame rate", self.rate)
+        f.addRow("User text", self.text)
+        if stream:
+            self.essence.setCurrentIndex(list(ESS_LABEL).index(stream.essence))
+            self.essence.setEnabled(False)
+            self.encoding.setCurrentText(stream.d.get("encoding", "L24"))
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        f.addRow(bb)
+        self.essence.currentIndexChanged.connect(self._sync)
+        self._sync()
+
+    def _sync(self):
+        audio = self.essence.currentData() == "audio"
+        f = self.layout()
+        for w in (self.channels, self.encoding):
+            f.setRowVisible(w, audio)
+        for w in (self.rate, self.text):
+            f.setRowVisible(w, not audio)
+        if not self.label.text():
+            self.label.setPlaceholderText("Audio sender" if audio else "Ancillary sender")
+
+    def values(self):
+        return dict(essence=self.essence.currentData(),
+                    label=self.label.text() or self.label.placeholderText(),
+                    channels=self.channels.value(), encoding=self.encoding.currentText(),
+                    dest_ip=self.dest_ip.text().strip(), dest_port=self.port.value(),
+                    anc_rate=self.rate.currentText(), anc_text=self.text.text())
+
+
+class ReceiverDialog(QDialog):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("Add receiver")
+        f = QFormLayout(self)
+        self.essence = QComboBox()
+        for k, v in ESS_LABEL.items():
+            self.essence.addItem(v, k)
+        self.label = QLineEdit()
+        self.label.setPlaceholderText("Audio receiver")
+        self.essence.currentIndexChanged.connect(
+            lambda: self.label.setPlaceholderText("Audio receiver" if self.essence.currentData() == "audio" else "Ancillary receiver"))
+        f.addRow("Essence", self.essence)
+        f.addRow("Label", self.label)
+        f.addRow(QLabel("Connect it afterwards with \"Connect from SDP…\" or from the NMOS Controller tab."))
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        f.addRow(bb)
+
+
+class SdpDialog(QDialog):
+    def __init__(self, parent, title, text="", editable=False, engine=None):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.resize(640, 420)
+        v = QVBoxLayout(self)
+        if editable and engine:
+            row = QHBoxLayout()
+            self.pick = QComboBox()
+            self.pick.addItem("Paste an SDP below, load a file, or pick a local sender…", None)
+            for s in engine.list("sender"):
+                self.pick.addItem(f"Local sender: {s.label}", s.id)
+            self.pick.currentIndexChanged.connect(lambda: self.pick.currentData() and
+                                                  self.edit.setPlainText(engine.sender_sdp(self.pick.currentData())))
+            load = QPushButton("Load file…")
+            load.clicked.connect(self._load)
+            row.addWidget(self.pick, 1)
+            row.addWidget(load)
+            v.addLayout(row)
+        self.edit = QPlainTextEdit(text)
+        self.edit.setFont(QFont("monospace"))
+        self.edit.setReadOnly(not editable)
+        v.addWidget(self.edit)
+        bb = QDialogButtonBox((QDialogButtonBox.Ok | QDialogButtonBox.Cancel) if editable else QDialogButtonBox.Close)
+        if not editable:
+            copy = bb.addButton("Copy", QDialogButtonBox.ActionRole)
+            copy.clicked.connect(lambda: QApplication.clipboard().setText(self.edit.toPlainText()))
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+
+    def _load(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Open SDP", "", "SDP files (*.sdp);;All files (*)")
+        if path:
+            with open(path) as f:
+                self.edit.setPlainText(f.read())
+
+
+class AncMonitor(QDialog):
+    def __init__(self, parent, engine, sid):
+        super().__init__(parent)
+        self.engine, self.sid = engine, sid
+        s = engine.get(sid)
+        self.setWindowTitle(f"Ancillary monitor – {s.label}")
+        self.resize(720, 460)
+        v = QVBoxLayout(self)
+        self.tc = QLabel("--:--:--:--")
+        f = QFont("monospace")
+        f.setPointSize(36)
+        f.setBold(True)
+        self.tc.setFont(f)
+        self.tc.setAlignment(Qt.AlignCenter)
+        self.stats = QLabel()
+        self.text = QLabel()
+        self.log = QListWidget()
+        self.log.setFont(QFont("monospace"))
+        v.addWidget(self.tc)
+        v.addWidget(self.stats)
+        v.addWidget(self.text)
+        v.addWidget(self.log, 1)
+        self.timer = QTimer(self, interval=100, timeout=self.refresh)
+        self.timer.start()
+        self._last_len = 0
+
+    def refresh(self):
+        s = self.engine.get(self.sid)
+        a = s.anc if s else None
+        if not a:
+            self.stats.setText("Receiver not running (connect it first).")
+            return
+        self.tc.setText(a.last_tc or "--:--:--:--")
+        age = time.time() - a.last_rx if a.last_rx else None
+        dids = ", ".join(f"0x{d:02X}/0x{sd:02X}×{n}" for (d, sd), n in sorted(a.did_counts.items()))
+        self.stats.setText(f"From {a.sender or '–'} · packets {a.packets} · lost {a.lost} · errors {a.errors} · "
+                           f"{'last packet %.1fs ago' % age if age is not None else 'no packets yet'}\nDID/SDID seen: {dids or '–'}")
+        self.text.setText(f"User text: {a.last_text!r}" if a.last_text else "")
+        lines = list(a.log)[-60:]
+        if len(lines) and (len(lines) != self._last_len or self.log.count() == 0 or self.log.item(self.log.count() - 1).text() != lines[-1]):
+            self.log.clear()
+            self.log.addItems(lines)
+            self.log.scrollToBottom()
+            self._last_len = len(lines)
+
+
+class StreamsTab(QWidget):
+    def __init__(self, studio):
+        super().__init__()
+        self.studio = studio
+        self.engine = studio.engine
+        v = QVBoxLayout(self)
+        bar = QHBoxLayout()
+        self.buttons = {}
+        for key, text in [("add_tx", "Add sender…"), ("add_rx", "Add receiver…"), ("edit", "Edit…"),
+                          ("toggle", "Enable / disable"), ("sdp", "Show SDP"), ("connect", "Connect from SDP…"),
+                          ("disconnect", "Disconnect"), ("monitor", "Monitor…"), ("remove", "Remove")]:
+            b = QPushButton(text)
+            b.clicked.connect(getattr(self, "do_" + key))
+            bar.addWidget(b)
+            self.buttons[key] = b
+        bar.addStretch(1)
+        v.addLayout(bar)
+        self.table = make_table(["Direction", "Essence", "Label", "Format", "Address", "Status"], stretch_col=5)
+        self.table.itemSelectionChanged.connect(self._sync_buttons)
+        self.table.doubleClicked.connect(self._double)
+        v.addWidget(self.table)
+        hint = QLabel("Audio senders appear as PipeWire outputs (\"Audio/Sink\") named after the label; play audio to them "
+                      "from any app. Audio receivers appear as inputs. Map channels in the Channel Mapping tab.")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: gray")
+        v.addWidget(hint)
+        self.timer = QTimer(self, interval=1000, timeout=self.refresh)
+        self.timer.start()
+        self.refresh()
+
+    def current(self):
+        sid = selected_key(self.table)
+        return self.engine.get(sid) if sid else None
+
+    def refresh(self):
+        rows, keys = [], []
+        for s in sorted(self.engine.list(), key=lambda s: (s.kind != "sender", s.essence, s.label)):
+            if s.essence == "audio":
+                fmt = f"{s.d.get('channels', 2)} ch · {s.d.get('encoding', 'L24')} · 48 kHz · 1 ms"
+            else:
+                fmt = f"{s.d.get('anc_rate', '?')} fps · ATC" if s.kind == "sender" else "RFC 8331"
+            if s.kind == "sender":
+                addr = f"{s.dest_ip}:{s.dest_port}"
+            else:
+                addr = f"{s.d.get('multicast_ip')}:{s.d.get('port')}" if s.d.get("multicast_ip") else "–"
+            rows.append(["Sender" if s.kind == "sender" else "Receiver", ESS_LABEL[s.essence], s.label, fmt, addr,
+                         self.engine.status_text(s)])
+            keys.append(s.id)
+        set_rows(self.table, rows, keys)
+        self._sync_buttons()
+
+    def _sync_buttons(self):
+        s = self.current()
+        b = self.buttons
+        b["edit"].setEnabled(bool(s and s.kind == "sender"))
+        for k in ("toggle", "remove"):
+            b[k].setEnabled(s is not None)
+        b["sdp"].setEnabled(bool(s and (s.kind == "sender" or s.d.get("sdp"))))
+        b["connect"].setEnabled(bool(s and s.kind == "receiver"))
+        b["disconnect"].setEnabled(bool(s and s.kind == "receiver" and s.d.get("multicast_ip")))
+        b["monitor"].setEnabled(bool(s and s.kind == "receiver" and s.essence == "anc"))
+
+    def _double(self):
+        s = self.current()
+        if not s:
+            return
+        if s.kind == "sender":
+            self.do_edit()
+        elif s.essence == "anc":
+            self.do_monitor()
+        else:
+            self.do_connect()
+
+    # ------------------------------------------------------------ actions
+    def do_add_tx(self):
+        d = SenderDialog(self, self.engine)
+        if d.exec():
+            v = d.values()
+            if not v["dest_ip"].startswith(("224.", "225.", "226.", "227.", "228.", "229.", "230.", "231.",
+                                            "232.", "233.", "234.", "235.", "236.", "237.", "238.", "239.")):
+                return error(self, "Destination must be a multicast address (224.0.0.0 – 239.255.255.255).")
+            ess = v.pop("essence")
+            label = v.pop("label")
+            self.engine.add_sender(ess, label, **v)
+            self.refresh()
+
+    def do_add_rx(self):
+        d = ReceiverDialog(self)
+        if d.exec():
+            self.engine.add_receiver(d.essence.currentData(), d.label.text() or d.label.placeholderText())
+            self.refresh()
+
+    def do_edit(self):
+        s = self.current()
+        if not s or s.kind != "sender":
+            return
+        d = SenderDialog(self, self.engine, s)
+        if d.exec():
+            v = d.values()
+            changes = {"label": v["label"], "dest_ip": v["dest_ip"], "dest_port": v["dest_port"]}
+            if s.essence == "audio":
+                changes.update(channels=v["channels"], encoding=v["encoding"], channel_names=None)
+            else:
+                changes.update(anc_rate=v["anc_rate"], anc_text=v["anc_text"])
+            self.engine.update(s.id, **changes)
+
+    def do_toggle(self):
+        s = self.current()
+        if s:
+            self.engine.update(s.id, enabled=not s.d.get("enabled", True))
+
+    def do_sdp(self):
+        s = self.current()
+        if not s:
+            return
+        text = self.engine.sender_sdp(s.id) if s.kind == "sender" else s.d.get("sdp", "")
+        SdpDialog(self, f"SDP – {s.label}", text).exec()
+
+    def do_connect(self):
+        s = self.current()
+        if not s or s.kind != "receiver":
+            return
+        d = SdpDialog(self, f"Connect {s.label}", s.d.get("sdp") or "", editable=True, engine=self.engine)
+        if d.exec():
+            try:
+                self.engine.connect_receiver(s.id, d.edit.toPlainText())
+            except (ValueError, KeyError, IndexError) as e:
+                error(self, f"Cannot use this SDP: {e}")
+
+    def do_disconnect(self):
+        s = self.current()
+        if s:
+            self.engine.disconnect_receiver(s.id)
+
+    def do_monitor(self):
+        s = self.current()
+        if s and s.essence == "anc" and s.kind == "receiver":
+            AncMonitor(self, self.engine, s.id).show()
+
+    def do_remove(self):
+        s = self.current()
+        if s:
+            self.engine.remove(s.id)
+            self.refresh()
