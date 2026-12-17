@@ -15,9 +15,35 @@ git clone https://github.com/dwarfbox/st2110-studio.git
 cd st2110-studio
 ```
 
-Needs: `python-pyside6`, `python-zeroconf`, `pipewire`, `linuxptp` (for PTP), and for video:
-`python-gobject gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav gst-plugin-pipewire`
-(Arch package names).
+Needs Python 3.11+, PySide6, python-zeroconf, PipeWire, linuxptp (for PTP) and, for video,
+PyGObject with GStreamer.
+
+**Arch**
+
+```bash
+sudo pacman -S pyside6 python-zeroconf pipewire linuxptp ethtool \
+  python-gobject gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav gst-plugin-pipewire
+```
+
+**Debian 13 (trixie) and later**
+
+```bash
+sudo apt install python3-pyside6.qtwidgets python3-zeroconf pipewire pipewire-bin linuxptp ethtool \
+  python3-gi gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base \
+  gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-pipewire
+```
+
+**Ubuntu 24.04, Linux Mint 22** and other releases without a PySide6 package: install the same
+list without `python3-pyside6.qtwidgets`, then put PySide6 in a virtual environment inside the
+clone. The launcher uses `.venv` automatically when it exists:
+
+```bash
+sudo apt install python3-venv python3-zeroconf pipewire pipewire-bin linuxptp ethtool \
+  python3-gi gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base \
+  gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-pipewire
+python3 -m venv --system-site-packages .venv      # system-site-packages: keeps GStreamer's bindings
+.venv/bin/pip install PySide6-Essentials
+```
 
 ## Run
 
@@ -46,10 +72,10 @@ kernel TAI offset, and a polkit rule so the app can control those services witho
 
 | Tab | What it does |
 |---|---|
-| **Streams** | Every sender and receiver. Add video receivers here (they open a viewer window). Add audio senders (1–8 ch, L24/L16, 48 kHz, 1 ms) and ancillary senders (ATC timecode from local time + optional text, 23.98–60 fps). Add receivers and connect them from an SDP, a local sender or the controller. Ancillary receivers have a live monitor (timecode, DID/SDID log). |
+| **Streams** | Every sender and receiver, with live network stats for audio streams: packet loss, RFC 3550 jitter, wander and drift of the arrival time, and transit time against PTP. Add video receivers here (they open a viewer window). Add audio senders (1–8 ch, L24/L16, 48 kHz, 1 ms) and ancillary senders (ATC timecode from local time + optional text, 23.98–60 fps). Add receivers and connect them from an SDP, a local sender or the controller. Ancillary receivers have a live monitor (timecode, DID/SDID log). |
 | **Media** | Media sources on this computer or on a media server: test pattern, file player, screen capture (Wayland portal), webcam/capture card. Each sends ST 2110-20/-22 video and/or -30 audio. Pick a format: its bandwidth is shown against your link speed. Players have a queue, repeat/shuffle, and a library browser for the server's shares. **Watch / listen here** connects this computer's receivers, opens the video and plays the sound on the default output. **Find servers** lists media servers in the NMOS registry. |
 | **PTP** | Interface, role (Off / Follower / Auto / Leader), profile (ST 2059-2, AES67, default), domain, priorities. Live port state, grandmaster, offset, path delay. Table of all grandmasters on the network with "Follow selected". |
-| **Channel Mapping (IS-08)** | Route any input channel (receivers + local audio input) to any output channel (senders + local audio output). Applied as PipeWire links and kept in place when streams restart. |
+| **Channel Mapping (IS-08)** | Route any input channel to any output channel, in a node graph (drag between ports) or a list. Inputs: receivers, NMOS-discovered senders, every sound card / USB interface / Bluetooth capture device, and the *monitor* of every playback device (what it is playing). Outputs: senders, NMOS-discovered receivers and every playback device. Applied as PipeWire links and kept in place when streams restart or devices are re-plugged. |
 | **NMOS Controller** | Lists every sender/receiver in the registry (any vendor), connects/disconnects with IS-05. |
 | **Node & Registry** | Node label, HTTP port, built-in registry on/off + priority, which registry to register with, live log. |
 
@@ -118,21 +144,32 @@ the link speed (`/sys/class/net/*/speed`) next to each choice and warns when a s
 
 ## Limits
 
-* Software PTP timestamps on this NIC (Realtek r8169): expect microsecond-level accuracy, not the
-  sub-microsecond accuracy of hardware timestamping. A NIC with a PTP hardware clock (Intel i210/i225)
+* PTP uses software timestamping: expect accuracy of tens of microseconds, not the
+  sub-microsecond accuracy of hardware timestamping. The interface must support software transmit
+  timestamps (`ethtool -T`); many Wi-Fi drivers don't, and the app refuses to start PTP on them.
+  Multicast over Wi-Fi also loses packets in bursts: use wired Ethernet for streams. A NIC with a PTP hardware clock (Intel i210/i225)
   would need ptp4l hardware mode + phc2sys, which isn't wired in yet.
 * Video: progressive 4:2:2 only (8/10-bit), BT.709 SDR. Packet pacing is the kernel's, not the
   ST 2110-21 narrow model (TPW): fine for software receivers, maybe not for strict hardware ones.
   JPEG XS needs GStreamer's SVT-JPEG-XS elements, which Arch and Debian don't ship yet; the app
   shows it as unavailable until they're installed.
-* Screen capture and webcam sources weren't tested on real hardware (no camera here; screen capture
-  needs you to pick a screen in the portal dialog).
+* Screen capture and webcam sources haven't been tested much on real hardware yet. Screen capture
+  needs you to pick a screen in the portal dialog.
+* Without real-time scheduling, audio can glitch under load. Distributions that grant it through
+  the `pipewire` group (Debian, Ubuntu, Mint) need `sudo usermod -aG pipewire $USER` and a new
+  login.
 * The media server's web UI and API have no login. Keep port 8870 on a trusted network.
 * Audio: 48 kHz only, 1 ms packets (ST 2110-30 Level A/B), up to 8 channels per stream.
 * Audio receivers join the multicast group without a source filter (any-source multicast).
 * No NMOS security (IS-10/BCP-003, HTTPS). Use on a trusted media network.
 * IS-04 v1.3 only.
 * Not yet checked against the AMWA NMOS Testing Tool or third-party controllers.
+
+## Security
+
+The NMOS APIs and the media server's web UI have no authentication, and the PTP setup lets your
+user control the PTP services without a password. Run it on a trusted media network. To report a
+vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## License
 

@@ -14,15 +14,15 @@ else
 [Desktop Entry]
 Type=Application
 Name=ST2110 Studio
-GenericName=ST 2110 Audio Streamer
-Comment=Send and receive ST 2110-30/-40 streams with NMOS and PTP control
+GenericName=ST 2110 Streamer
+Comment=Send and receive ST 2110 video, audio and ancillary streams with NMOS and PTP control
 Exec="$DIR/st2110-studio"
 Path=$DIR
 Icon=audio-card
 Terminal=false
 Categories=AudioVideo;Audio;
 Keywords=ST2110;AES67;NMOS;PTP;RTP;broadcast;
-StartupWMClass=st2110-studio
+StartupWMClass=ST2110 Studio
 EOF
     chmod 644 "$FILE"
     command -v desktop-file-validate >/dev/null && desktop-file-validate "$FILE" || true
