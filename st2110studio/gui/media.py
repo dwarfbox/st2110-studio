@@ -157,15 +157,17 @@ class SourceDialog(QDialog):
             self.device.addItem("/dev/video0", "/dev/video0")
         self.video = QCheckBox("Send video")
         self.fmt = QComboBox()
+        jxs_ok = self.caps.get("jxs", {}).get("available")
         for x in self.formats["formats"]:
-            self.fmt.addItem(f"{x['label']}  —  {mbps_text(x['raw_mbps'])}  (JPEG XS {mbps_text(x['jxs_mbps'])})", x["id"])
+            extra = f"  (JPEG XS {mbps_text(x['jxs_mbps'])})" if jxs_ok else ""
+            self.fmt.addItem(f"{x['label']}  —  {mbps_text(x['raw_mbps'])}{extra}", x["id"])
         self.codec = QComboBox()
         self.codec.addItem("ST 2110-20 uncompressed", "raw")
         self.codec.addItem("ST 2110-22 JPEG XS", "jxsv")
         jxs = self.caps.get("jxs", {})
         if not jxs.get("available"):
             self.codec.model().item(1).setEnabled(False)
-            self.codec.setItemText(1, "ST 2110-22 JPEG XS (unavailable)")
+            self.codec.setItemText(1, "ST 2110-22 JPEG XS (not installed)")
             self.codec.setToolTip(jxs.get("reason", ""))
         self.bw = QLabel(wordWrap=True)
         self.audio = QCheckBox("Send audio")

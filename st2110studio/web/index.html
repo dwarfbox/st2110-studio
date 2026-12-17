@@ -312,10 +312,13 @@ async function openDialog(src) {
   const types = {player: "Media player (files)", test: "Test pattern + 1 kHz tone"};
   for (const k of ["screen", "webcam"]) if (S.caps[k] && S.caps[k].available) types[k] = k === "screen" ? "Screen capture" : "Webcam / capture card";
   $("#fType").innerHTML = Object.entries(types).map(([k, v]) => `<option value="${k}">${v}</option>`).join("");
-  $("#fFmt").innerHTML = f.formats.map(x => `<option value="${x.id}">${esc(x.label)} — ${mbps(x.raw_mbps)} (JPEG XS ${mbps(x.jxs_mbps)})</option>`).join("");
   const jxs = S.caps.jxs || {};
-  $("#fCodec").querySelector("[value=jxsv]").disabled = !jxs.available;
-  $("#fJxs").textContent = jxs.available ? "" : "JPEG XS unavailable: " + (jxs.reason || "");
+  $("#fFmt").innerHTML = f.formats.map(x => `<option value="${x.id}">${esc(x.label)} — ${mbps(x.raw_mbps)}${jxs.available ? ` (JPEG XS ${mbps(x.jxs_mbps)})` : ""}</option>`).join("");
+  const jxOpt = $("#fCodec").querySelector("[value=jxsv]");
+  jxOpt.disabled = !jxs.available;
+  jxOpt.textContent = jxs.available ? "ST 2110-22 JPEG XS" : "ST 2110-22 JPEG XS (not installed on this server)";
+  jxOpt.title = jxs.available ? "" : (jxs.reason || "");
+  $("#fJxs").textContent = "";
   $("#dlgTitle").textContent = src ? `Edit ${src.label}` : "Add source";
   $("#fOk").textContent = src ? "Save" : "Create";
   $("#fLabel").value = src ? src.label : "Player";
