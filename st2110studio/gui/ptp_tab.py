@@ -41,12 +41,8 @@ class PtpTab(QWidget):
         g = QGroupBox("Settings")
         f = QFormLayout(g)
         self.iface = QComboBox()
-        for i in list_interfaces():
-            tag = f"{i['name']}  ({i['ipv4'] or 'no IPv4'}{', HW timestamping' if i['phc'] else ', software timestamping'})"
-            self.iface.addItem(tag, i["name"])
-        idx = self.iface.findData(self.cfg["interface"])
-        if idx >= 0:
-            self.iface.setCurrentIndex(idx)
+        self._iface_sig = None
+        self._fill_interfaces()
         self.mode = QComboBox()
         for k, t in MODES.items():
             self.mode.addItem(t, k)
@@ -117,6 +113,26 @@ class PtpTab(QWidget):
         self.refresh()
 
     # ------------------------------------------------------------
+    def _fill_interfaces(self):
+        """(Re)fill the interface list, so adapters plugged in while the app runs show up.
+        Keeps the user's current pick (or the configured interface) selected."""
+        ifs = list_interfaces()
+        sig = tuple((i["name"], i["ipv4"], i["phc"]) for i in ifs)
+        if sig == self._iface_sig:
+            return
+        self._iface_sig = sig
+        want = self.iface.currentData() or self.cfg["interface"]
+        self.iface.blockSignals(True)
+        self.iface.clear()
+        for i in ifs:
+            tag = f"{i['name']}  ({i['ipv4'] or 'no IPv4'}{', HW timestamping' if i['phc'] else ', software timestamping'})"
+            self.iface.addItem(tag, i["name"])
+        if self.iface.findData(want) < 0:
+            # keep showing a configured interface that has gone away, rather than silently switching
+            self.iface.addItem(f"{want}  (not present)", want)
+        self.iface.setCurrentIndex(self.iface.findData(want))
+        self.iface.blockSignals(False)
+
     def apply(self):
         old_iface = self.cfg["interface"]
         self.cfg["ptp"].update(mode=self.mode.currentData(), profile=self.profile.currentData(),
@@ -149,6 +165,8 @@ class PtpTab(QWidget):
         self.apply()
 
     def refresh(self):
+        if self.isVisible():
+            self._fill_interfaces()
         st = self.ptp.last_status or {}
         self.banner.setVisible(not st.get("setup", self.ptp.setup_installed()))
         L = self.status_labels
