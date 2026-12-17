@@ -40,7 +40,9 @@ def run_async(fn, *args, on_done=None, on_error=None):
     QThreadPool.globalInstance().start(t)
 
 
-def make_table(headers, stretch_col=None):
+def make_table(headers, stretch_col=None, resizable=False):
+    """A read-only, row-selecting table. resizable: columns are dragged to size by their header
+    edges (the last one fills the rest); otherwise they size to their contents."""
     t = QTableWidget(0, len(headers))
     t.setHorizontalHeaderLabels(headers)
     t.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -49,6 +51,12 @@ def make_table(headers, stretch_col=None):
     t.verticalHeader().setVisible(False)
     t.setAlternatingRowColors(True)
     h = t.horizontalHeader()
+    if resizable:
+        h.setSectionResizeMode(QHeaderView.Interactive)
+        h.setStretchLastSection(True)
+        h.setSectionsMovable(True)
+        h.setMinimumSectionSize(40)
+        return t
     h.setSectionResizeMode(QHeaderView.ResizeToContents)
     if stretch_col is not None:
         h.setSectionResizeMode(stretch_col, QHeaderView.Stretch)

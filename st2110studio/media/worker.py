@@ -572,10 +572,34 @@ class Sender:
             self._black()
             if self.queue and self.cfg["source"].get("autoplay", True):
                 self.play_index(min(self.index, len(self.queue) - 1))
+                at = float(self.cfg["source"].get("resume_at") or 0)
+                if at > 2:
+                    self._seek_when_ready(at)
         else:
             self.src.set_state(Gst.State.PLAYING)
         GLib.timeout_add(500, self.emit_state)
         emit(ev="ready")
+
+    def _seek_when_ready(self, seconds, tries=100):
+        """Seek once the new track has prerolled (polls every 100 ms for up to 10 s)."""
+        gen = self.gen
+
+        def attempt():
+            nonlocal tries
+            tries -= 1
+            if self.gen != gen or tries <= 0:
+                return False
+            ok, dur = self.src.query_duration(Gst.Format.TIME)
+            if not ok or dur <= 0:
+                return True
+            if seconds * Gst.SECOND >= dur - 5 * Gst.SECOND:
+                return False
+            if self.src.seek_simple(Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.KEY_UNIT,
+                                    int(seconds * Gst.SECOND)):
+                log.info("resumed at %.0f s", seconds)
+                return False
+            return True
+        GLib.timeout_add(100, attempt)
 
     def shutdown(self):
         for p in (self.src, self.out):
@@ -625,12 +649,29 @@ class VideoReceiver:
         if v.get("source") and srcel.find_property("multicast-source"):
             srcel.set_property("multicast-source", v["source"])
         self.pipe.get_by_name("sink").connect("new-sample", self._on_sample)
+        self.rx_packets, self.rx_lost, self._last_seq = 0, 0, None
+        srcel.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, self._count_packet)
         bus = self.pipe.get_bus()
         bus.add_signal_watch()
         bus.connect("message", self._on_message)
         self.pipe.set_state(Gst.State.PLAYING)
         GLib.timeout_add(1000, self._report)
         emit(ev="ready", width=dw, height=dh)
+
+    def _count_packet(self, pad, info):
+        """Count RTP packets and sequence-number gaps (dropped packets) as they arrive."""
+        b = info.get_buffer()
+        if b is not None and b.get_size() >= 4:
+            seq = int.from_bytes(b.extract_dup(2, 2), "big")
+            if self._last_seq is not None:
+                gap = (seq - self._last_seq) & 0xFFFF
+                if 1 < gap < 3000:
+                    self.rx_lost += gap - 1
+                if gap == 0 or gap >= 0x8000:     # duplicate or late/reordered: ignore
+                    return Gst.PadProbeReturn.OK
+            self._last_seq = seq
+            self.rx_packets += 1
+        return Gst.PadProbeReturn.OK
 
     def _on_sample(self, sink):
         sample = sink.emit("pull-sample")
@@ -651,7 +692,7 @@ class VideoReceiver:
         now = time.time()
         self.fps = self.frames / max(1e-3, now - self.last_t)
         self.frames, self.last_t = 0, now
-        emit(ev="stats", fps=round(self.fps, 2), seq=self.seq)
+        emit(ev="stats", fps=round(self.fps, 2), seq=self.seq, packets=self.rx_packets, lost=self.rx_lost)
         return True
 
     def _on_message(self, bus, msg):

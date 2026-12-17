@@ -220,9 +220,18 @@ class StreamsTab(QWidget):
             self.buttons[key] = b
         bar.addStretch(1)
         v.addLayout(bar)
-        self.table = make_table(["Direction", "Essence", "Label", "Format", "Address", "Status", "Network stats"],
-                                stretch_col=6)
+        self.table = make_table(["Direction", "Essence", "Label", "Format", "Address", "Status", "Dropped",
+                                 "Network stats"], resizable=True)
         self.table.horizontalHeaderItem(6).setToolTip(
+            "RTP packets missing from the sequence since the stream (re)started, with the share of all\n"
+            "packets and, when it is happening now, the current rate per second. Audio streams and video\n"
+            "receivers are counted; senders through multicast loopback on this machine.")
+        self._loss_prev = {}       # stream id -> (time, lost)
+        self._widths_restored = False
+        self._save_widths = QTimer(self, singleShot=True, interval=800, timeout=self._store_widths)
+        self.table.horizontalHeader().sectionResized.connect(lambda *_: self._save_widths.start())
+        self.table.horizontalHeader().sectionMoved.connect(lambda *_: self._save_widths.start())
+        self.table.horizontalHeaderItem(7).setToolTip(
             "Jitter: RFC 3550 interarrival jitter (p-p = spread of transit over the last second).\n"
             "Wander: peak-to-peak of the 1-second mean transit over the last 60 s.\n"
             "Drift: slope of that mean (ppm). Transit: arrival time minus the RTP timestamp's TAI time\n"
@@ -260,10 +269,57 @@ class StreamsTab(QWidget):
             else:
                 addr = f"{s.d.get('multicast_ip')}:{s.d.get('port')}" if s.d.get("multicast_ip") else "–"
             rows.append(["Sender" if s.kind == "sender" else "Receiver", ESS_LABEL[s.essence], s.label, fmt, addr,
-                         self.engine.status_text(s), self.engine.stats_text(s)])
+                         self.engine.status_text(s), self._dropped(s), self.engine.stats_text(s, loss=False)])
             keys.append(s.id)
         set_rows(self.table, rows, keys)
+        if not self._widths_restored and rows:
+            self._restore_widths()
         self._sync_buttons()
+
+    def _dropped(self, s):
+        """'12 (0.04%) · 3/s now' for the Dropped column."""
+        res = self.engine.loss(s)
+        if res is None:
+            self._loss_prev.pop(s.id, None)
+            return "–"
+        packets, lost = res
+        now = time.monotonic()
+        prev = self._loss_prev.get(s.id)
+        self._loss_prev[s.id] = (now, lost)
+        total = packets + lost
+        text = f"{lost:,}" + (f" ({100 * lost / total:.2f}%)" if total else "")
+        if prev and lost > prev[1] and now > prev[0]:
+            text += f" · {(lost - prev[1]) / (now - prev[0]):,.0f}/s now"
+        return text
+
+    # column widths and order, kept in the config
+    def _restore_widths(self):
+        self._widths_restored = True
+        h = self.table.horizontalHeader()
+        saved = (self.studio.cfg.data.get("ui") or {}).get("streams_columns") or {}
+        widths, order = saved.get("widths") or [], saved.get("order") or []
+        if len(widths) == h.count():
+            for i, w in enumerate(widths[:-1]):
+                h.resizeSection(i, max(40, int(w)))
+        else:
+            self.table.resizeColumnsToContents()
+            for i in range(h.count() - 1):
+                h.resizeSection(i, min(h.sectionSize(i) + 12, 360))
+            h.resizeSection(6, max(h.sectionSize(6), 190))     # room for "… · n/s now"
+        if sorted(order) == list(range(h.count())):
+            for visual, logical in enumerate(order):
+                h.moveSection(h.visualIndex(logical), visual)
+
+    def _store_widths(self):
+        if not self._widths_restored:
+            return
+        h = self.table.horizontalHeader()
+        cfg = self.studio.cfg
+        with cfg.lock:
+            cfg.data.setdefault("ui", {})["streams_columns"] = {
+                "widths": [h.sectionSize(i) for i in range(h.count())],
+                "order": [h.logicalIndex(v) for v in range(h.count())]}
+            cfg.save()
 
     def _sync_buttons(self):
         s = self.current()

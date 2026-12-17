@@ -187,7 +187,7 @@ class RtpMonitor:
         return snap
 
 
-def summary(snap, kind="receiver"):
+def summary(snap, kind="receiver", loss=True):
     """One-line text for tables and tooltips."""
     if not snap:
         return ""
@@ -209,5 +209,6 @@ def summary(snap, kind="receiver"):
             # sender timestamps aren't on the same TAI time as this machine (e.g. a grandmaster on
             # an arbitrary timescale, or a sender not locked to PTP): absolute transit is meaningless
             parts.append(f"RTP time offset {snap['transit_ms'] / 1000:+.0f} s (not PTP-aligned)")
-    parts.append(f"loss {snap['lost']} ({snap['loss_pct']:.2f}%)")
+    if loss:
+        parts.append(f"loss {snap['lost']} ({snap['loss_pct']:.2f}%)")
     return " · ".join(parts)

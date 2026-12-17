@@ -67,6 +67,7 @@ class Stream:
         self.version = nmos_version()
         self.anc = None            # AncSender / AncReceiver
         self.mon = None            # RtpMonitor (audio streams): jitter, wander, loss
+        self.vstats = None         # video receiver packet counters from its worker: {packets, lost}
         self.worker = None         # video receiver worker
         self.shm = None
         self.fps = 0.0
@@ -260,6 +261,7 @@ class Engine:
         if s.worker:
             s.worker.stop()
             s.worker = None
+            s.vstats = None
         if s.essence == "audio" and self.audio and not s.group:
             self.audio.stop_stream(s.id)
         if s.anc:
@@ -347,6 +349,8 @@ class Engine:
         def on_event(ev, s=s):
             if ev.get("ev") == "stats":
                 s.fps = ev.get("fps", 0.0)
+                if "packets" in ev:
+                    s.vstats = {"packets": ev["packets"], "lost": ev.get("lost", 0)}
         s.worker = WorkerProc(cfg, on_event, name=f"rx-{s.label}")
 
     @staticmethod
@@ -396,6 +400,10 @@ class Engine:
         st = g.state
         if st.get("queue") is not None and src.get("type") == "player":
             src["autoplay"] = st.get("state") == "playing" or src.get("autoplay", True)
+            if st.get("state") in ("playing", "paused") and st.get("index") is not None:
+                # restarted (e.g. format change): carry on from the same point, not the start
+                src["index"] = st["index"]
+                src["resume_at"] = float(st.get("position") or 0)
         src.setdefault("label", g.label)
         cfg = {"role": "send", "id": g.id, "ifname": ifc["name"], "ifaddr": ifc["ipv4"],
                "tai_offset_ns": tai_offset_ns(), "source": src}
@@ -735,9 +743,18 @@ class Engine:
         """RtpMonitor snapshot for a running audio stream, else None."""
         return s.mon.snapshot() if s.mon else None
 
-    def stats_text(self, s):
+    def stats_text(self, s, loss=True):
         from .rtpstats import summary
-        return summary(self.stats(s), s.kind) if s.mon else ""
+        return summary(self.stats(s), s.kind, loss=loss) if s.mon else ""
+
+    def loss(self, s):
+        """(packets, lost) seen for a stream since it (re)started, or None if not measured."""
+        if s.mon:
+            snap = s.mon.snapshot()
+            return (snap["packets"], snap["lost"]) if snap else None
+        if s.vstats and s.worker:
+            return s.vstats["packets"], s.vstats["lost"]
+        return None
 
     def status_text(self, s):
         if s.group:
