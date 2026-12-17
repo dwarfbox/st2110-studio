@@ -32,7 +32,7 @@ jobs:
           mkdir -p /tmp/media/Music
           ffmpeg -version >/dev/null 2>&1 || sudo apt-get install -y -qq ffmpeg >/dev/null
           ffmpeg -loglevel error -f lavfi -i "sine=f=440:d=5" /tmp/media/Music/tone.flac
-          docker run -d --name t --network host -e PTP_MODE=off -v /tmp/media/Music:/media/Music:ro st2110-studio:test
+          docker run -d --name smoke --network host -e PTP_MODE=off -v /tmp/media/Music:/media/Music:ro st2110-studio:test
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8870/x-nmos/node/v1.3/self >/dev/null && break; sleep 1; done
           curl -sf http://127.0.0.1:8870/x-st2110/media/v1/capabilities | tee /tmp/caps.json
           python3 - <<'PY'
@@ -55,8 +55,8 @@ jobs:
           assert st["player"]["state"] == "playing", st
           urllib.request.urlopen(B.replace("/x-st2110/media/v1", "/ui"), timeout=5)
           PY
-          docker logs t 2>&1 | tail -20
-          docker rm -f t
+          docker logs smoke 2>&1 | tail -20
+          docker rm -f smoke
 
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'
