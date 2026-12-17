@@ -4,6 +4,8 @@ Inputs:  every audio receiver (its PipeWire source ports), the system default in
          hardware capture device PipeWire knows (sound cards, USB interfaces, Bluetooth).
 Outputs: every audio sender (its PipeWire sink ports), the system default output, and every
          hardware playback device.
+Every hardware playback device is also offered as an input through its monitor ports
+("hw-mon-…"): whatever the device is playing, e.g. an interface's monitor/control-room mix.
 Hardware devices get ids derived from their PipeWire node name ("hw-in-…" / "hw-out-…"), so the
 same device keeps its id (and its routes) across restarts and re-plugging.
 A reconcile loop keeps the links in place when streams restart.
@@ -19,7 +21,7 @@ from .util import new_id, nmos_version, tai_from_version, tai_ns
 log = logging.getLogger("is08")
 BASE = "/x-nmos/channelmapping/v1.0"
 LOCAL_IN, LOCAL_OUT = "local-in", "local-out"
-HW_IN, HW_OUT = "hw-in-", "hw-out-"
+HW_IN, HW_OUT, HW_MON = "hw-in-", "hw-out-", "hw-mon-"
 API_LABEL = {"alsa": "sound card", "bluez5": "Bluetooth", "jack": "JACK"}
 
 
@@ -29,7 +31,7 @@ def _hw_id(prefix, node_name):
 
 def _chan_label(port):
     """'capture_FL' / 'playback_AUX3' -> 'FL' / 'AUX3'."""
-    for pre in ("capture_", "playback_", "input_", "output_"):
+    for pre in ("capture_", "playback_", "monitor_", "input_", "output_"):
         if port.startswith(pre):
             return port[len(pre):]
     return port
@@ -75,16 +77,24 @@ class ChannelMapper:
 
     def _hardware(self, direction, ports):
         """Hardware devices as IS-08 inputs (direction 'in', capture) or outputs ('out', playback)."""
-        res = {}
+        res, monitors = {}, {}                          # monitors listed after the capture devices
         pdir = "out" if direction == "in" else "in"     # a capture device has output ports
         for node, d in sorted(self.engine.audio.devices().items(), key=lambda kv: kv[1]["description"]):
+            kind = API_LABEL.get(d["api"], d["api"])
+            nick = f" · {d['nick']}" if d["nick"] and d["nick"] != d["description"] else ""
+            if direction == "in" and "out" in d["dirs"]:
+                mon = ports.get(node, {}).get("monitor", [])
+                if mon:
+                    monitors[_hw_id(HW_MON, node)] = {
+                        "name": f"{d['description']} (monitor)",
+                        "description": f"{kind} monitor: what it plays{nick}",
+                        "parent": {"type": None, "id": None}, "node": node,
+                        "channels": [_chan_label(x) for x in mon], "ports": mon, "hardware": True}
             if direction not in d["dirs"]:
                 continue
             p = ports.get(node, {}).get(pdir, [])
-            kind = API_LABEL.get(d["api"], d["api"])
             entry = {"name": d["description"],
-                     "description": f"{kind} {'capture' if direction == 'in' else 'playback'}"
-                                    f"{' · ' + d['nick'] if d['nick'] and d['nick'] != d['description'] else ''}",
+                     "description": f"{kind} {'capture' if direction == 'in' else 'playback'}{nick}",
                      "node": node, "channels": [_chan_label(x) for x in p], "ports": p, "hardware": True}
             if direction == "in":
                 entry["parent"] = {"type": None, "id": None}
@@ -92,6 +102,7 @@ class ChannelMapper:
             else:
                 entry["source_id"] = None
                 res[_hw_id(HW_OUT, node)] = entry
+        res.update(monitors)
         return res
 
     def outputs(self):

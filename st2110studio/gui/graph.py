@@ -40,7 +40,7 @@ def _kind(io_id):
         return "rx"
     if io_id.startswith("tx-"):
         return "tx"
-    if io_id.startswith(("hw-in-", "hw-out-")):
+    if io_id.startswith(("hw-in-", "hw-out-", "hw-mon-")):
         return "hw"
     return "local"
 

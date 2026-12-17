@@ -273,7 +273,8 @@ class AudioEngine:
 
     # ---------------- PipeWire graph inspection & linking (used by IS-08) -------------
     def ports(self, max_age=1.0):
-        """{node_name: {'in': [port names in channel order], 'out': [...]}} (non-monitor ports)."""
+        """{node_name: {'in': [port names in channel order], 'out': [...], 'monitor': [...]}}.
+        'monitor' holds a sink's monitor ports (output ports carrying what the sink plays)."""
         ts, cached = self._ports_cache
         if cached is not None and time.time() - ts < max_age:
             return cached
@@ -289,15 +290,16 @@ class AudioEngine:
                 if o.get("type") != "PipeWire:Interface:Port" or not o.get("info"):
                     continue
                 p = o["info"]["props"]
-                if str(p.get("port.monitor", "false")).lower() == "true":
-                    continue
                 node = nodes.get(int(p.get("node.id", -1)))
                 if not node:
                     continue
-                d = "in" if p.get("port.direction") == "in" else "out"
+                if str(p.get("port.monitor", "false")).lower() == "true":
+                    d = "monitor"
+                else:
+                    d = "in" if p.get("port.direction") == "in" else "out"
                 ports.append((node, d, int(p.get("port.id", 0)), p.get("port.name")))
             for node, d, pid, name in sorted(ports):
-                res.setdefault(node, {"in": [], "out": []})[d].append(name)
+                res.setdefault(node, {"in": [], "out": [], "monitor": []})[d].append(name)
         self._ports_cache = (time.time(), res)
         return res
 
