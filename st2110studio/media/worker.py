@@ -176,7 +176,19 @@ class Sender:
             # DSCP: AF41 for video, EF for audio (as ST 2110 networks usually class them)
             sock = make_udp_socket(cfg["ifaddr"], conf.get("ttl", 32), pacing, dscp=34 if key == "v" else 46)
             self.socks.append(sock)
-            sink = udpsink(f"{key}udp", sock, conf["dest"], conf["port"])
+            if key == "v" and pacing and float(pacing) <= float(conf.get("pace_max_mbps", 300)):
+                # Video goes out through a paced sender (see _send_frame), not one burst a frame.
+                # Faster streams need gigabit+ links anyway, and Python couldn't keep up with them.
+                sink = Gst.ElementFactory.make("appsink", "vapp")
+                for prop, val in (("emit-signals", True), ("sync", True), ("buffer-list", True),
+                                  ("max-buffers", 4), ("drop", False), ("async", False)):
+                    sink.set_property(prop, val)
+                peak_bps = float(pacing or 100) * 1e6 * float(conf.get("burst_factor", 1.4))
+                self._pace = {"sock": sock, "addr": (conf["dest"], int(conf["port"])),
+                              "ns_per_byte": 8e9 / peak_bps, "next": 0}
+                sink.connect("new-sample", self._send_frame)
+            else:
+                sink = udpsink(f"{key}udp", sock, conf["dest"], conf["port"])
             bin_.add(sink)
             upstream.link(sink)
         if v and v["codec"] != "raw":
@@ -210,6 +222,39 @@ class Sender:
         if a:
             self.align_payloader(self.out.get_by_name("apay"), 48000, tai_base + lead)
         self._watch(self.out, "output")
+
+    def _send_frame(self, appsink):
+        """Send RTP packets at a steady peak rate (~1.4x the stream's average) instead of a burst.
+
+        Sent as one burst, a frame leaves faster than a 100 Mbit/s receiver port can drain it and
+        the switch drops the overflow (seen as ~40% loss at 480x270 on 100 Mbit/s links). Kernel
+        pacing (SO_MAX_PACING_RATE) needs the fq qdisc, which most hosts don't run, so pace here:
+        a leaky bucket, independent of how the payloader groups packets into buffer lists."""
+        sample = appsink.emit("pull-sample")
+        if sample is None:
+            return Gst.FlowReturn.EOS
+        bl = sample.get_buffer_list()
+        bufs = [bl.get(i) for i in range(bl.length())] if bl is not None else [sample.get_buffer()]
+        pace = self._pace
+        sock, addr, ns_per_byte = pace["sock"], pace["addr"], pace["ns_per_byte"]
+        for buf in bufs:
+            now = time.perf_counter_ns()
+            # don't bank more than 2 ms of credit after an idle gap (that would be a burst again)
+            nxt = max(pace["next"], now - 2_000_000)
+            if nxt - now > 200_000:          # sleep only when it's worth it; else send now
+                time.sleep((nxt - now) / 1e9)
+            ok, info = buf.map(Gst.MapFlags.READ)
+            if not ok:
+                continue
+            try:
+                sock.sendto(info.data, addr)
+                nxt += int((len(info.data) + 46) * ns_per_byte)     # + IP/UDP/Ethernet overhead
+            except OSError:
+                pass
+            finally:
+                buf.unmap(info)
+            pace["next"] = nxt
+        return Gst.FlowReturn.OK
 
     @staticmethod
     def align_payloader(pay, rate, tai_base):
