@@ -152,6 +152,7 @@ table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:5px 6px;
     <label class="vrow">Video multicast</label><input type="text" id="fVip" class="vrow" placeholder="automatic">
     <label>Audio</label><label class="row" style="color:inherit"><input type="checkbox" id="fA" checked> send audio</label>
     <label class="arow">Channels</label><select id="fCh" class="arow"><option>1</option><option selected>2</option><option>4</option><option>6</option><option>8</option></select>
+    <label class="arow afrow">Audio from</label><select id="fAfrom" class="arow afrow"><option value="computer">This computer's sound (what's playing)</option><option value="mic">Default microphone / input</option><option value="none">Nothing (silence)</option></select>
     <label class="arow">Audio multicast</label><input type="text" id="fAip" class="arow" placeholder="automatic">
   </div>
   <div class="err" id="fErr"></div>
@@ -363,12 +364,15 @@ async function openDialog(src) {
   $("#fCodec").value = src && src.video ? src.video.codec : "raw";
   $("#fVip").value = src && src.video ? src.video.dest_ip : ""; $("#fAip").value = src && src.audio ? src.audio.dest_ip : "";
   $("#fCh").value = src && src.audio ? String(src.audio.channels) : "2";
+  $("#fAfrom").value = (src && src.audio_from) || ($("#fType").value === "screen" ? "computer" : "none");
   $("#fErr").textContent = "";
   syncDialog(); $("#dlg").showModal();
 }
 function syncDialog() {
   document.querySelectorAll(".vrow").forEach(e => e.classList.toggle("hide", !$("#fV").checked));
   document.querySelectorAll(".arow").forEach(e => e.classList.toggle("hide", !$("#fA").checked));
+  const capt = ["screen", "webcam"].includes($("#fType").value);
+  document.querySelectorAll(".afrow").forEach(e => e.classList.toggle("hide", !$("#fA").checked || !capt));
   const f = S.formats, x = f.formats.find(x => x.id === $("#fFmt").value);
   if (!x) return;
   const need = $("#fCodec").value === "raw" ? x.raw_mbps : x.jxs_mbps;
@@ -383,17 +387,20 @@ function syncDialog() {
   $("#fBw").textContent = msg;
 }
 ["#fV", "#fA", "#fFmt", "#fCodec"].forEach(s => $(s).addEventListener("change", syncDialog));
+$("#fType").addEventListener("change", () => { $("#fAfrom").value = $("#fType").value === "screen" ? "computer" : "none"; syncDialog(); });
 $("#fCancel").onclick = () => $("#dlg").close();
 $("#fOk").onclick = async () => {
   const v = $("#fV").checked ? {format: $("#fFmt").value, codec: $("#fCodec").value} : null;
   const a = $("#fA").checked ? {channels: +$("#fCh").value} : null;
   if (v && $("#fVip").value.trim()) v.dest_ip = $("#fVip").value.trim();
   if (a && $("#fAip").value.trim()) a.dest_ip = $("#fAip").value.trim();
-  const body = {label: $("#fLabel").value.trim() || "Player", source: {type: $("#fType").value}, video: v, audio: a};
+  const source = {type: $("#fType").value};
+  if (["screen", "webcam"].includes(source.type)) source.audio_from = $("#fAfrom").value;
+  const body = {label: $("#fLabel").value.trim() || "Player", source, video: v, audio: a};
   try {
     if (S.editing) {
       const p = {label: body.label, video: v, audio: a};
-      if (S.editing.type !== body.source.type) p.source = body.source;
+      if (S.editing.type !== body.source.type || (body.source.audio_from || null) !== (S.editing.audio_from || null)) p.source = body.source;
       await call("PATCH", `/sources/${S.editing.id}`, p);
     } else await call("POST", "/sources", body);
     $("#dlg").close(); S.formats = null; refresh();

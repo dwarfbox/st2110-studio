@@ -464,6 +464,8 @@ class Engine:
         src = {"type": source["type"]}
         if src["type"] == "webcam":
             src["device"] = source.get("device") or "/dev/video0"
+        if src["type"] in ("screen", "webcam") and source.get("audio_from") in ("computer", "mic", "none"):
+            src["audio_from"] = source["audio_from"]
         if src["type"] == "player":
             src.update(queue=list(source.get("queue", [])), index=0, repeat=source.get("repeat", "all"),
                        shuffle=bool(source.get("shuffle", False)),
@@ -511,6 +513,9 @@ class Engine:
                 if new["type"] == "player":
                     new = {**keep, **new}
                     new.setdefault("queue", [])
+                elif new["type"] == g.source.get("type"):
+                    # same capture source edited: keep what the edit didn't mention (e.g. the camera)
+                    new = {**{k: g.source[k] for k in ("device", "audio_from") if k in g.source}, **new}
                 g.d["source"] = new
             for s in self.group_streams(g):
                 if s:

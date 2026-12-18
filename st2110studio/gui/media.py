@@ -21,6 +21,8 @@ from .common import error, make_table, run_async, selected_key, set_rows
 
 TYPE_LABEL = {"player": "Media player (files)", "test": "Test pattern + 1 kHz tone",
               "screen": "Screen capture", "webcam": "Webcam / capture card"}
+AUDIO_FROM_LABEL = {"computer": "This computer's sound (what's playing)", "mic": "Default microphone / input",
+                    "none": "Nothing (silence)"}
 
 
 def mbps_text(v):
@@ -174,6 +176,10 @@ class SourceDialog(QDialog):
         self.channels = QComboBox()
         for n in (1, 2, 4, 6, 8):
             self.channels.addItem(str(n), n)
+        self.audio_from = QComboBox()
+        for k, text in AUDIO_FROM_LABEL.items():
+            self.audio_from.addItem(text, k)
+        self.audio_from.setToolTip("Where a screen capture or webcam source gets its sound")
         f.addRow("Name", self.label)
         f.addRow("Source", self.type)
         f.addRow("Device", self.device)
@@ -183,6 +189,7 @@ class SourceDialog(QDialog):
         f.addRow("", self.bw)
         f.addRow("Audio", self.audio)
         f.addRow("Channels", self.channels)
+        f.addRow("Audio from", self.audio_from)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
@@ -201,6 +208,8 @@ class SourceDialog(QDialog):
                 used -= src["video"]["mbps"]
             if src.get("audio"):
                 self.channels.setCurrentIndex(max(0, self.channels.findData(src["audio"]["channels"])))
+            self.audio_from.setCurrentIndex(max(0, self.audio_from.findData(
+                src.get("audio_from") or ("computer" if src["type"] == "screen" else "none"))))
             if src.get("device"):
                 i = self.device.findData(src["device"])
                 if i < 0:
@@ -217,15 +226,24 @@ class SourceDialog(QDialog):
                 pick = fits[-1]["id"] if fits else self.formats["formats"][0]["id"]
             self.fmt.setCurrentIndex(max(0, self.fmt.findData(pick)))
         self.others = used
+        self.type.currentIndexChanged.connect(self._default_audio_from)
+        if not src:
+            self._default_audio_from()
         for w in (self.type, self.fmt, self.codec):
             w.currentIndexChanged.connect(self._sync)
         for w in (self.video, self.audio):
             w.toggled.connect(self._sync)
         self._sync()
 
+    def _default_audio_from(self):
+        t = self.type.currentData()
+        if t in ("screen", "webcam"):
+            self.audio_from.setCurrentIndex(self.audio_from.findData("computer" if t == "screen" else "none"))
+
     def _sync(self):
         f = self.layout()
         f.setRowVisible(self.device, self.type.currentData() == "webcam")
+        f.setRowVisible(self.audio_from, self.audio.isChecked() and self.type.currentData() in ("screen", "webcam"))
         for w in (self.fmt, self.codec, self.bw):
             f.setRowVisible(w, self.video.isChecked())
         f.setRowVisible(self.channels, self.audio.isChecked())
@@ -250,6 +268,8 @@ class SourceDialog(QDialog):
         src = {"type": self.type.currentData()}
         if src["type"] == "webcam":
             src["device"] = self.device.currentData() or self.device.currentText()
+        if src["type"] in ("screen", "webcam"):
+            src["audio_from"] = self.audio_from.currentData()
         video = {"format": self.fmt.currentData(), "codec": self.codec.currentData()} if self.video.isChecked() else None
         audio = {"channels": self.channels.currentData()} if self.audio.isChecked() else None
         return {"label": self.label.text().strip() or "Player", "source": src, "video": video, "audio": audio}
@@ -786,7 +806,8 @@ class MediaTab(QWidget):
         if d.exec():
             b = d.body()
             patch = {"label": b["label"], "video": b["video"], "audio": b["audio"]}
-            if b["source"]["type"] != s["type"] or b["source"].get("device") != s.get("device"):
+            if (b["source"]["type"] != s["type"] or b["source"].get("device") != s.get("device")
+                    or b["source"].get("audio_from") != s.get("audio_from")):
                 patch["source"] = b["source"]
             api = self.api
             run_async(lambda: api.call("PATCH", f"/sources/{s['id']}", patch), on_done=lambda _: self.refresh(),

@@ -91,6 +91,9 @@ def internal_video_caps(fmt):
             f"interlace-mode=progressive,colorimetry=bt709")
 
 
+AUDIO_FROM = ("computer", "mic", "none")   # audio for screen/webcam sources
+
+
 def internal_audio_caps(channels):
     return f"audio/x-raw,format=S32LE,rate=48000,channels={int(channels)},layout=interleaved{_mask(channels)}"
 
@@ -294,11 +297,11 @@ class Sender:
             self.src = Gst.parse_launch(desc)
         elif t == "webcam":
             dev = src.get("device", "/dev/video0")
-            self.src = Gst.parse_launch(f"v4l2src device={dev} ! decodebin ! {vs}")
+            self.src = Gst.parse_launch(f"v4l2src device={dev} ! decodebin ! {vs}{self._capture_audio(as_)}")
         elif t == "screen":
             fd, node = self.portal_screencast()
             self.src = Gst.parse_launch(f"pipewiresrc fd={fd} path={node} do-timestamp=true keepalive-time=500 "
-                                        f"always-copy=true ! {vs}")
+                                        f"always-copy=true ! {vs}{self._capture_audio(as_)}")
         elif t == "player":
             self.src = Gst.ElementFactory.make("playbin3", "player")
             self.src.set_property("video-sink", Gst.parse_bin_from_description(vs, True))
@@ -313,6 +316,21 @@ class Sender:
             raise RuntimeError(f"unknown source type {t}")
         self.src.use_clock(self.clock)
         self._watch(self.src, "source")
+
+    def _capture_audio(self, as_):
+        """Extra pipeline branch for a screen/webcam source's audio, per source["audio_from"]:
+        "computer" = everything this computer plays (the default output's monitor),
+        "mic" = the default input, "none" = silence. Default: computer for screen, none for webcam."""
+        if not self.cfg.get("audio"):
+            return ""
+        src = self.cfg["source"]
+        how = src.get("audio_from") or ("computer" if self.src_type == "screen" else "none")
+        if how not in AUDIO_FROM or how == "none":
+            return ""
+        device = "@DEFAULT_MONITOR@" if how == "computer" else "@DEFAULT_SOURCE@"
+        name = (src.get("label") or "media source").replace('"', "")
+        return (f'  pulsesrc device={device} client-name="ST2110 Studio: {name}" do-timestamp=true '
+                f'buffer-time=40000 latency-time=10000 ! queue max-size-time=200000000 leaky=downstream ! {as_}')
 
     # ------------------------------------------------------------------ Wayland screencast portal
     def portal_screencast(self):

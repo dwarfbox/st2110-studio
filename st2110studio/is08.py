@@ -4,6 +4,9 @@ Inputs:  every audio receiver (its PipeWire source ports), the system default in
          hardware capture device PipeWire knows (sound cards, USB interfaces, Bluetooth).
 Outputs: every audio sender (its PipeWire sink ports), the system default output, and every
          hardware playback device.
+"This computer's sound" ("computer-audio") is the default output's monitor: everything the
+computer plays, following the default device when it changes. Routing it (or any monitor) back
+into the same device is refused, since that is a feedback loop.
 Every hardware playback device is also offered as an input through its monitor ports
 ("hw-mon-…"): whatever the device is playing, e.g. an interface's monitor/control-room mix.
 Hardware devices get ids derived from their PipeWire node name ("hw-in-…" / "hw-out-…"), so the
@@ -28,6 +31,7 @@ from .util import new_id, nmos_version, tai_from_version, tai_ns
 log = logging.getLogger("is08")
 BASE = "/x-nmos/channelmapping/v1.0"
 LOCAL_IN, LOCAL_OUT = "local-in", "local-out"
+COMPUTER_AUDIO = "computer-audio"      # what this computer is playing: the default output's monitor
 HW_IN, HW_OUT, HW_MON = "hw-in-", "hw-out-", "hw-mon-"
 NMOS_IN = "nmos-"
 NMOS_OUT = "nmos-out-"
@@ -83,6 +87,14 @@ class ChannelMapper:
             res[LOCAL_IN] = {"name": "System default input", "description": self._dev_desc(dev),
                              "parent": {"type": None, "id": None},
                              "node": dev, "channels": [_chan_label(x) for x in p], "ports": p}
+        sink = self.engine.audio.default_device("sink")
+        if sink:
+            # follows the default output: switch speakers/headphones and this keeps capturing
+            mon = ports.get(sink, {}).get("monitor", [])
+            res[COMPUTER_AUDIO] = {"name": "This computer's sound",
+                                   "description": f"Everything playing on the default output ({self._dev_desc(sink)})",
+                                   "parent": {"type": None, "id": None}, "node": sink, "monitor": True,
+                                   "channels": [_chan_label(x) for x in mon], "ports": mon}
         res.update(self._hardware("in", ports))
         res.update(self._remote_inputs())
         return res
@@ -261,7 +273,7 @@ class ChannelMapper:
                     monitors[_hw_id(HW_MON, node)] = {
                         "name": f"{d['description']} (monitor)",
                         "description": f"{kind} monitor: what it plays{nick}",
-                        "parent": {"type": None, "id": None}, "node": node,
+                        "parent": {"type": None, "id": None}, "node": node, "monitor": True,
                         "channels": [_chan_label(x) for x in mon], "ports": mon, "hardware": True}
             if direction not in d["dirs"]:
                 continue
@@ -355,6 +367,9 @@ class ChannelMapper:
                     idx = ref.get("channel_index")
                     if not isinstance(idx, int) or not 0 <= idx < len(ins[inp]["channels"]):
                         raise HttpError(400, f"Input {inp} has no channel {idx}")
+                    if ins[inp].get("monitor") and ins[inp]["node"] and ins[inp]["node"] == outs[oid].get("node"):
+                        raise HttpError(400, f"{ins[inp]['name']} → {outs[oid]['name']} would play the device's "
+                                             "sound back into itself (a feedback loop)")
         with self.lock:
             stored = self.cfg.data.setdefault("channel_map", {})
             for oid, chans in action.items():

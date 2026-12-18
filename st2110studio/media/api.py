@@ -53,7 +53,7 @@ class MediaApi:
         vs, as_ = self.engine.group_streams(g)
         src = g.source
         out = {"id": g.id, "label": g.label, "enabled": bool(g.d.get("enabled", True)),
-               "type": src.get("type"), "device": src.get("device"), "status": self.engine.group_status_text(g),
+               "type": src.get("type"), "device": src.get("device"), "audio_from": src.get("audio_from"), "status": self.engine.group_status_text(g),
                "error": g.error, "video": self.stream_view(vs), "audio": self.stream_view(as_)}
         if src.get("type") == "player":
             out["player"] = self.engine.player_state(g)
