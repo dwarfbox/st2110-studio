@@ -437,9 +437,10 @@ class Engine:
             if kind == "state" and g.source.get("type") == "player":
                 srcd = g.source
                 changed = (srcd.get("queue") != ev.get("queue") or srcd.get("index") != ev.get("index")
-                           or srcd.get("repeat") != ev.get("repeat") or srcd.get("shuffle") != ev.get("shuffle"))
+                           or srcd.get("repeat") != ev.get("repeat") or srcd.get("shuffle") != ev.get("shuffle")
+                           or srcd.get("autoplay_folder", True) != ev.get("autoplay_folder", True))
                 srcd.update(queue=ev.get("queue", []), index=ev.get("index", 0), repeat=ev.get("repeat", "all"),
-                            shuffle=bool(ev.get("shuffle")))
+                            shuffle=bool(ev.get("shuffle")), autoplay_folder=bool(ev.get("autoplay_folder", True)))
                 if changed:
                     self._save_soon()
             if kind == "ready":
@@ -465,7 +466,8 @@ class Engine:
             src["device"] = source.get("device") or "/dev/video0"
         if src["type"] == "player":
             src.update(queue=list(source.get("queue", [])), index=0, repeat=source.get("repeat", "all"),
-                       shuffle=bool(source.get("shuffle", False)))
+                       shuffle=bool(source.get("shuffle", False)),
+                       autoplay_folder=bool(source.get("autoplay_folder", True)))
         g = MediaGroup({"id": gid, "label": label, "enabled": True, "source": src})
         with self.lock:
             self.groups[gid] = g
@@ -504,7 +506,8 @@ class Engine:
                 new = dict(changes["source"])
                 if new.get("type") not in SOURCE_TYPES:
                     raise ValueError("unknown source type")
-                keep = {k: g.source.get(k) for k in ("queue", "index", "repeat", "shuffle") if k in g.source}
+                keep = {k: g.source.get(k) for k in ("queue", "index", "repeat", "shuffle", "autoplay_folder")
+                        if k in g.source}
                 if new["type"] == "player":
                     new = {**keep, **new}
                     new.setdefault("queue", [])
@@ -550,7 +553,7 @@ class Engine:
                 if 0 <= i < len(src.get("queue", [])):
                     src["queue"].pop(i)
             elif c == "mode":
-                for k in ("repeat", "shuffle"):
+                for k in ("repeat", "shuffle", "autoplay_folder"):
                     if k in cmd:
                         src[k] = cmd[k]
             self._save()
@@ -566,6 +569,7 @@ class Engine:
         st.setdefault("index", src.get("index", 0))
         st.setdefault("repeat", src.get("repeat", "all"))
         st.setdefault("shuffle", bool(src.get("shuffle", False)))
+        st.setdefault("autoplay_folder", bool(src.get("autoplay_folder", True)))
         st.setdefault("title", "")
         st.setdefault("position", 0)
         st.setdefault("duration", 0)

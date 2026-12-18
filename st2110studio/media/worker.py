@@ -31,6 +31,7 @@ gi.require_version("GLib", "2.0")
 gi.require_version("Gio", "2.0")
 from gi.repository import Gio, GLib, Gst  # noqa: E402
 
+from .library import media_kind  # noqa: E402
 from .formats import JXS_DEC, JXS_DEPAY, JXS_ENC, JXS_PAY, first_available  # noqa: E402
 from .worker_shm import HEADER as SHM_HEADER  # noqa: E402
 
@@ -129,6 +130,7 @@ class Sender:
         self.index = int(p.get("index", 0))
         self.repeat = p.get("repeat", "all")       # all | one | off
         self.shuffle = bool(p.get("shuffle", False))
+        self.autoplay = bool(p.get("autoplay_folder", True))   # past the queue's end: next file in the folder
         self.state = "stopped"
         self.position = 0.0
         self.duration = 0.0
@@ -407,9 +409,43 @@ class Sender:
         i = self.index + step
         if 0 <= i < n:
             return i
+        if step > 0 and self.autoplay:
+            j = self._append_folder_next()
+            if j is not None:
+                return j
         if self.repeat == "all" or not auto:
             return i % n
         return None
+
+    def _append_folder_next(self):
+        """Autoplay: queue the file after the current one in its folder (same kind: music after
+        music, video after video, in the library's name order). Returns its queue index, or None
+        at the end of the folder."""
+        if not 0 <= self.index < len(self.queue):
+            return None
+        item = self.queue[self.index]
+        path = item["path"] if isinstance(item, dict) else item
+        if "://" in path:
+            return None
+        folder, name = os.path.split(path)
+        kind = media_kind(name)
+        if kind not in ("audio", "video"):
+            return None
+        try:
+            names = sorted((f for f in os.listdir(folder) if not f.startswith(".") and media_kind(f) == kind
+                            and os.path.isfile(os.path.join(folder, f))), key=str.lower)
+        except OSError:
+            return None
+        later = [f for f in names if f.lower() > name.lower()]
+        if not later:
+            return None
+        nxt = os.path.join(folder, later[0])
+        new = {"path": nxt, "title": os.path.splitext(later[0])[0], "kind": kind}
+        if isinstance(item, dict) and item.get("library") and item.get("rel") is not None:
+            new.update(library=item["library"], rel=os.path.join(os.path.dirname(item["rel"]), later[0]))
+        self.queue.append(new)
+        log.info("autoplay: next in folder: %s", later[0])
+        return len(self.queue) - 1
 
     def _uri(self, i):
         item = self.queue[i]
@@ -531,6 +567,8 @@ class Sender:
                 self.repeat = c["repeat"] if c["repeat"] in ("all", "one", "off") else "all"
             if "shuffle" in c:
                 self.shuffle = bool(c["shuffle"])
+            if "autoplay_folder" in c:
+                self.autoplay = bool(c["autoplay_folder"])
             self.emit_state()
         elif cmd == "remove":
             i = int(c.get("index", -1))
@@ -558,7 +596,7 @@ class Sender:
             self.duration = dur / Gst.SECOND if okd else 0.0
         emit(ev="state", state=self.state if self.src_type == "player" else "live", index=self.index,
              title=self.title, position=round(self.position, 2), duration=round(self.duration, 2),
-             queue_len=len(self.queue), repeat=self.repeat, shuffle=self.shuffle,
+             queue_len=len(self.queue), repeat=self.repeat, shuffle=self.shuffle, autoplay_folder=self.autoplay,
              queue=self.queue if self.src_type == "player" else [])
         return True
 

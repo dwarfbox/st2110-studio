@@ -314,6 +314,22 @@ class MediaTab(QWidget):
 
         self.player = QGroupBox("Player")
         pv = QVBoxLayout(self.player)
+        trg = QHBoxLayout()
+        lab = QLabel("Playing on:")
+        lf = lab.font()
+        lf.setBold(True)
+        lab.setFont(lf)
+        self.target = QComboBox()
+        self.target.setMinimumWidth(260)
+        self.target.setToolTip("The media source the player controls and the library plays to. "
+                               "Selecting a source in the table above picks it here too.")
+        self.target.activated.connect(self._target_chosen)
+        self.target_info = QLabel()
+        self.target_info.setStyleSheet("color: gray")
+        trg.addWidget(lab)
+        trg.addWidget(self.target)
+        trg.addWidget(self.target_info, 1)
+        pv.addLayout(trg)
         self.now = QLabel("–")
         f = self.now.font()
         f.setPointSize(f.pointSize() + 3)
@@ -343,11 +359,15 @@ class MediaTab(QWidget):
         self.repeat.clicked.connect(self._cycle_repeat)
         self.shuffle = QPushButton("Shuffle", checkable=True)
         self.shuffle.clicked.connect(lambda c: self.cmd({"cmd": "mode", "shuffle": c}))
+        self.autoplay = QPushButton("Autoplay", checkable=True)
+        self.autoplay.setToolTip("When the queue runs out, carry on with the next file in the same folder "
+                                 "(music after music, video after video)")
+        self.autoplay.clicked.connect(lambda c: self.cmd({"cmd": "mode", "autoplay_folder": c}))
         self.addfiles = QPushButton("Add files…")
         self.addfiles.clicked.connect(self.add_files)
         clear = QPushButton("Clear")
         clear.clicked.connect(lambda: self.cmd({"cmd": "clear"}))
-        for w in (self.repeat, self.shuffle, self.addfiles, clear):
+        for w in (self.repeat, self.shuffle, self.autoplay, self.addfiles, clear):
             trow.addWidget(w)
         pv.addLayout(trow)
         self.queue = QListWidget()
@@ -382,12 +402,15 @@ class MediaTab(QWidget):
         brow = QHBoxLayout()
         up = QPushButton("Up")
         up.clicked.connect(lambda: self.browse(os.path.dirname(self.path)))
-        play = QPushButton("▶ Play now")
+        play = self.lib_play = QPushButton("▶ Play now")
         play.clicked.connect(lambda: self.queue_selected("load"))
-        add = QPushButton("+ Add to queue")
+        add = self.lib_add = QPushButton("+ Add to queue")
         add.clicked.connect(lambda: self.queue_selected("enqueue"))
         for w in (up, play, add):
             brow.addWidget(w)
+        self.lib_target = QLabel()
+        self.lib_target.setTextFormat(Qt.RichText)
+        rv.addWidget(self.lib_target)
         rv.addLayout(brow)
         self.libhint = QLabel(wordWrap=True)
         self.libhint.setStyleSheet("color: gray")
@@ -508,22 +531,87 @@ class MediaTab(QWidget):
             keys.append(s["id"])
         set_rows(self.table, rows, keys)
         if self.table.rowCount() and not selected_key(self.table):
-            first_player = next((i for i, s in enumerate(self.sources) if s["type"] == "player"), 0)
-            self.table.selectRow(first_player)
+            want = self._remembered()
+            row = next((i for i, s in enumerate(self.sources) if s["id"] == want), None)
+            if row is None:
+                row = next((i for i, s in enumerate(self.sources) if s["type"] == "player"), 0)
+            self.table.selectRow(row)
+        self._fill_targets()
         self._selection()
+
+    # which source the player controls: one choice, shown in the table, the chooser and the buttons
+    def _remembered(self):
+        return (self.studio.cfg.data.get("media_selected") or {}).get(self.api.base)
+
+    def _remember(self, gid):
+        sel = self.studio.cfg.data.setdefault("media_selected", {})
+        if gid and sel.get(self.api.base) != gid:
+            sel[self.api.base] = gid
+            self.studio.cfg.save()
+
+    @staticmethod
+    def _source_icon(s):
+        return "🎬" if s.get("video") else "♪"
+
+    def _fill_targets(self):
+        players = [s for s in self.sources if s.get("player")]
+        items = [(f"{self._source_icon(s)}  {s['label']}", s["id"]) for s in players]
+        if [(self.target.itemText(i), self.target.itemData(i)) for i in range(self.target.count())] != items:
+            self.target.blockSignals(True)
+            self.target.clear()
+            for text, gid in items:
+                self.target.addItem(text, gid)
+            self.target.blockSignals(False)
+        cur = self.current()
+        i = self.target.findData(cur["id"]) if cur else -1
+        self.target.blockSignals(True)
+        self.target.setCurrentIndex(i)
+        self.target.blockSignals(False)
+        self.target.setPlaceholderText("— pick a player —" if players else "no players: “Add source…”")
+
+    def _target_chosen(self, idx):
+        gid = self.target.itemData(idx)
+        for r in range(self.table.rowCount()):
+            if self.table.item(r, 0) and self.table.item(r, 0).data(Qt.UserRole) == gid:
+                self.table.selectRow(r)
+                break
 
     def _selection(self):
         s = self.current()
         for k in ("edit", "toggle", "remove", "watch"):
             self.btn[k].setEnabled(s is not None)
+        if s:
+            self._remember(s["id"])
+            i = self.target.findData(s["id"])
+            if i != self.target.currentIndex():
+                self.target.blockSignals(True)
+                self.target.setCurrentIndex(i)
+                self.target.blockSignals(False)
         p = s.get("player") if s else None
-        self.player.setEnabled(p is not None)
+        for w in (self.now, self.slider, self.queue, *self.pbtn.values(), self.repeat, self.shuffle,
+                  self.autoplay, self.addfiles):
+            w.setEnabled(p is not None)
+        name = s["label"] if p else None
+        import html as _html
+        self.lib_target.setText(f"Plays on: <b>{_html.escape(name)}</b>" if name
+                                else "<span style='color:gray'>Plays on: pick a player under “Playing on”</span>")
+        self.lib_play.setEnabled(p is not None)
+        self.lib_add.setEnabled(p is not None)
         if not p:
             self.player.setTitle("Player")
-            self.now.setText("Select a media player" if s else "No media sources yet: click “Add source…”")
+            self.target_info.setText("")
+            self.now.setText("“" + s["label"] + "” isn't a media player: pick one above" if s
+                             else "No media sources yet: click “Add source…”")
             self.queue.clear()
             return
         self.player.setTitle(f"Player – {s['label']}")
+        v, a = s.get("video"), s.get("audio")
+        parts = []
+        if v:
+            parts.append(f"video {v['format_label']} → {v['dest_ip']}")
+        if a:
+            parts.append(f"audio {a['channels']} ch → {a['dest_ip']}")
+        self.target_info.setText(" · ".join(parts))
         self.now.setText(p.get("title") or ("Nothing playing" if not p["queue"] else p["queue"][p["index"]].get("title", "")))
         if p.get("error"):
             self.now.setText(f"⚠ {p['error']}")
@@ -537,6 +625,7 @@ class MediaTab(QWidget):
         self.dur.setText(self._t(dur))
         self.repeat.setText(f"Repeat: {p['repeat']}")
         self.shuffle.setChecked(bool(p.get("shuffle")))
+        self.autoplay.setChecked(bool(p.get("autoplay_folder", True)))
         titles = [f"{i + 1}. {it.get('title') or os.path.basename(it.get('path', ''))}" for i, it in enumerate(p["queue"])]
         if [self.queue.item(i).text() for i in range(self.queue.count())] != titles:
             row = self.queue.currentRow()
@@ -664,7 +753,7 @@ class MediaTab(QWidget):
     def queue_selected(self, how, items=None):
         s = self.current()
         if not (s and s.get("player")):
-            return error(self, "Select a media player on the left first (or add one with “Add source…”).")
+            return error(self, "Pick a media player under “Playing on” first (or add one with “Add source…”).")
         items = items or self.files.selectedItems()
         if not items:
             lib = self.libs.currentData()

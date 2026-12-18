@@ -22,6 +22,9 @@ main{padding:20px;max-width:1300px;margin:0 auto}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:16px;margin-bottom:16px}
 .card h2{font-size:15px;margin:0 0 10px;display:flex;align-items:center;gap:8px}
 .card h2 .sp{flex:1}
+.card.target{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
+button.b.tgt{font-size:12px;padding:3px 8px}
+button.b.tgt.on{background:var(--acc);border-color:var(--acc);color:#fff;cursor:default}
 .mute{color:var(--mute)}.small{font-size:12px}
 button.b,select,input{font:inherit;color:inherit}
 button.b{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:5px 10px;cursor:pointer}
@@ -77,7 +80,7 @@ table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:5px 6px;
     <div>
       <div class="card">
         <h2>Library <span class="sp"></span>
-          <span class="small mute">to</span><select id="target"></select></h2>
+          <span class="small"><b>Plays on</b></span><select id="target" title="The player that ▶ Play and + Queue send files to"></select></h2>
         <div class="row"><div class="tabs" id="libs"></div><span class="sp" style="flex:1"></span>
           <input type="text" id="search" placeholder="Search files" style="width:170px"></div>
         <div class="crumbs" id="crumbs"></div>
@@ -187,9 +190,11 @@ function playerCard(src) {
   const pct = p.duration ? Math.min(100, 100 * p.position / p.duration) : 0;
   const q = p.queue.map((it, i) => `<div data-i="${i}" class="${i === p.index ? "cur" : ""}"><span title="${esc(it.rel || it.path)}">${i + 1}. ${esc(it.title || it.path)}</span><button data-rm="${i}" title="Remove">×</button></div>`).join("");
   const v = src.video, a = src.audio;
-  return `<div class="card" data-g="${src.id}">
-    <h2>${esc(src.label)} <span class="pill ${src.error ? "bad" : playing ? "ok" : ""}">${esc(src.error ? "error" : p.state)}</span><span class="sp"></span>
-      <span class="small mute">${p.queue.length} in queue</span></h2>
+  const isTarget = S.target === src.id;
+  return `<div class="card ${isTarget ? "target" : ""}" data-g="${src.id}">
+    <h2>${v ? "🎬" : "♪"} ${esc(src.label)} <span class="pill ${src.error ? "bad" : playing ? "ok" : ""}">${esc(src.error ? "error" : p.state)}</span><span class="sp"></span>
+      <span class="small mute">${p.queue.length} in queue</span>
+      <button class="b tgt ${isTarget ? "on" : ""}" data-target="1" title="${isTarget ? "The library plays files here" : "Send the library's ▶ Play / + Queue here"}">${isTarget ? "✓ Library plays here" : "Play library here"}</button></h2>
     <div class="now">${esc(p.title || (cur && cur.title) || "Nothing playing")}</div>
     <div class="bar" data-seek="1"><i style="width:${pct}%"></i></div>
     <div class="row small mute"><span>${fmtT(p.position)}</span><span style="flex:1"></span><span>${fmtT(p.duration)}</span></div>
@@ -201,6 +206,7 @@ function playerCard(src) {
       <span style="flex:1"></span>
       <button class="b ${p.repeat !== "off" ? "on" : ""}" data-repeat="1" title="Repeat: ${p.repeat}">🔁 ${p.repeat === "one" ? "1" : p.repeat === "all" ? "all" : "off"}</button>
       <button class="b ${p.shuffle ? "on" : ""}" data-shuffle="1" title="Shuffle">🔀</button>
+      <button class="b ${p.autoplay_folder !== false ? "on" : ""}" data-autoplay="1" title="Autoplay: when the queue runs out, carry on with the next file in the same folder">⏩ Autoplay</button>
       <button class="b" data-c="clear" title="Clear queue">Clear</button>
     </div>
     ${src.error ? `<div class="err">${esc(src.error)}</div>` : ""}
@@ -222,20 +228,34 @@ function renderPlayers() {
     el.innerHTML = players.map(playerCard).join("");
     el.querySelectorAll(".card[data-g]").forEach(c => { if (scroll[c.dataset.g]) c.querySelector(".q").scrollTop = scroll[c.dataset.g]; });
   }
-  const tgt = $("#target"), keep = tgt.value;
-  tgt.innerHTML = players.map(p => `<option value="${p.id}">${esc(p.label)}</option>`).join("") || `<option value="">(no player)</option>`;
-  if (players.some(p => p.id === keep)) tgt.value = keep;
+  const tgt = $("#target");
+  tgt.innerHTML = players.map(p => `<option value="${p.id}">${p.video ? "🎬" : "♪"} ${esc(p.label)}</option>`).join("") || `<option value="">(no player)</option>`;
+  tgt.value = S.target || "";
 }
+// The player that the library plays to: one choice, shown on the cards and in the library header.
+function setTarget(gid) {
+  S.target = gid; try { localStorage.setItem("st2110.target", gid); } catch (e) {}
+  renderPlayers();
+}
+function pickTarget() {
+  const players = S.sources.filter(s => s.type === "player");
+  if (players.some(p => p.id === S.target)) return;
+  let saved = null; try { saved = localStorage.getItem("st2110.target"); } catch (e) {}
+  S.target = players.some(p => p.id === saved) ? saved : (players[0] ? players[0].id : null);
+}
+$("#target").addEventListener("change", e => setTarget(e.target.value));
 
 $("#players").addEventListener("click", async e => {
   const card = e.target.closest(".card[data-g]"); if (!card) return;
   const gid = card.dataset.g, src = S.sources.find(s => s.id === gid); if (!src) return;
   const t = e.target.closest("button,[data-i],[data-seek]");
   if (!t) return;
+  if (t.dataset.target) { setTarget(gid); return; }
   let cmd = null;
   if (t.dataset.c) cmd = {cmd: t.dataset.c};
   else if (t.dataset.repeat) cmd = {cmd: "mode", repeat: {all: "one", one: "off", off: "all"}[src.player.repeat]};
   else if (t.dataset.shuffle) cmd = {cmd: "mode", shuffle: !src.player.shuffle};
+  else if (t.dataset.autoplay) cmd = {cmd: "mode", autoplay_folder: src.player.autoplay_folder === false};
   else if (t.dataset.rm !== undefined) cmd = {cmd: "remove", index: +t.dataset.rm};
   else if (t.dataset.i !== undefined) cmd = {cmd: "jump", index: +t.dataset.i};
   else if (t.dataset.seek) { const r = t.getBoundingClientRect(); cmd = {cmd: "seek", position: (e.clientX - r.left) / r.width * (src.player.duration || 0)}; }
@@ -269,14 +289,15 @@ $("#crumbs").addEventListener("click", e => { const a = e.target.closest("[data-
 $("#files").addEventListener("click", async e => {
   const t = e.target.closest("[data-dir],[data-play],[data-q]"); if (!t) return;
   if (t.dataset.dir !== undefined) return browse(t.dataset.dir);
-  const gid = $("#target").value;
+  const gid = S.target;
   if (!gid) { toast("Create a player first"); return; }
+  const name = (S.sources.find(s => s.id === gid) || {}).label || "player";
   const lib = t.dataset.lib || S.lib;
   const play = t.dataset.play !== undefined;
   const path = play ? t.dataset.play : t.dataset.q;
   try {
     await call("POST", `/players/${gid}/command`, {cmd: play ? "load" : "enqueue", items: [{library: lib, path}], index: 0});
-    toast(play ? "Playing" : "Added to queue"); setTimeout(refresh, 300);
+    toast(play ? `Playing on ${name}` : `Added to ${name}'s queue`); setTimeout(refresh, 300);
   } catch (err) { toast(err.message); }
 });
 let searchT;
@@ -433,7 +454,7 @@ $("#libSave").onclick = async () => {
 async function refresh() {
   try {
     S.sources = await call("GET", "/sources");
-    renderPlayers(); renderSources();
+    pickTarget(); renderPlayers(); renderSources();
   } catch (e) { $("#players").innerHTML = `<div class="card err">Cannot reach the server: ${esc(e.message)}</div>`; }
 }
 async function header() {
