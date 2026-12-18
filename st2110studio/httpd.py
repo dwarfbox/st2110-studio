@@ -120,11 +120,45 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         log.debug("%s %s", self.address_string(), fmt % args)
 
-    def _cors(self):
-        self.send_header("Access-Control-Allow-Origin", "*")
+    def _cors(self, preflight=False):
+        """Reads are open to any origin (NMOS tools expect that). Writes only to this server's own
+        pages and trusted origins: a preflight from anywhere else gets no CORS grant, so the
+        browser refuses to send the request."""
+        policy = getattr(self.server, "policy", None)
+        origin = self.headers.get("Origin")
+        want = (self.headers.get("Access-Control-Request-Method") or "").upper() if preflight else self.command
+        if policy and want in ("POST", "PUT", "PATCH", "DELETE"):
+            allow = policy.cors_origin_for_write(origin, self.headers.get("Host"))
+            if not allow:
+                return
+            self.send_header("Access-Control-Allow-Origin", allow)
+            self.send_header("Vary", "Origin")
+        else:
+            self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, PUT, POST, PATCH, HEAD, OPTIONS, DELETE")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept, Authorization")
         self.send_header("Access-Control-Max-Age", "3600")
+
+    def _allowed(self, path):
+        """Apply the access policy; sends the refusal and returns False when denied."""
+        policy = getattr(self.server, "policy", None)
+        if not policy:
+            return True
+        from .security import Denied
+        try:
+            policy.check_listen(self.connection.getsockname()[0])
+            policy.check(self.command, path, self.client_address[0], self.headers.get("Host"),
+                         self.headers.get("Origin"))
+            return True
+        except Denied as e:
+            log.info("refused %s %s from %s: %s", self.command, path, self.client_address[0], e.message)
+            if self.headers.get("Content-Length"):
+                try:
+                    self.rfile.read(int(self.headers["Content-Length"]))
+                except (OSError, ValueError):
+                    pass
+            self._send(Response({"code": e.code, "error": e.message, "debug": None}, e.code))
+            return False
 
     def _send(self, resp):
         body = resp.body
@@ -145,8 +179,16 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def do_OPTIONS(self):
+        policy = getattr(self.server, "policy", None)
+        if policy:
+            from .security import Denied
+            try:
+                policy.check_listen(self.connection.getsockname()[0])
+            except Denied:
+                self.close_connection = True
+                return
         self.send_response(200)
-        self._cors()
+        self._cors(preflight=True)
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -155,6 +197,8 @@ class Handler(BaseHTTPRequestHandler):
         path = url.path.rstrip("/") or "/"
         query = {k: v[0] for k, v in parse_qs(url.query).items()}
         router = self.server.router
+        if not self._allowed(path):
+            return
         if self.command == "GET" and self.headers.get("Upgrade", "").lower() == "websocket":
             for rx, h in router.ws_routes:
                 if rx.match(path):
@@ -203,11 +247,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Server:
-    def __init__(self, port, router):
+    def __init__(self, port, router, policy=None):
         self.router = router
         self.httpd = ThreadingHTTPServer(("0.0.0.0", port), Handler)
         self.httpd.daemon_threads = True
         self.httpd.router = router
+        self.httpd.policy = policy       # security.AccessPolicy, or None for no checks
         self.port = self.httpd.server_address[1]
         self.thread = threading.Thread(target=self.httpd.serve_forever, name="http", daemon=True)
 

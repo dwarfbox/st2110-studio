@@ -117,6 +117,15 @@ table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:5px 6px;
             <span></span><div class="row"><button class="b p" id="nodeSave">Save</button><span class="small mute" id="nodeMsg"></span></div>
           </div>
         </div>
+        <div class="card"><h2>Access</h2>
+          <p class="small mute">Who may change this server from other machines. Pages from other web sites can never change it.
+            If you lock yourself out, set <code>REMOTE_CONTROL=all</code> on the container and restart it.</p>
+          <div class="form">
+            <label>Remote control</label><select id="secLevel"></select>
+            <label>Answer on</label><select id="secListen"></select>
+            <span></span><div class="row"><button class="b p" id="secSave">Save</button><span class="small mute" id="secMsg"></span></div>
+          </div>
+        </div>
         <div class="card"><h2>Libraries</h2>
           <p class="small mute">Folders mounted under <code>/media</code> appear automatically (one library per sub-folder). Add other folders below, one per line as <code>Name = /path</code>.</p>
           <div id="libList" class="small"></div>
@@ -382,6 +391,10 @@ async function loadSettings() {
   $("#iface").value = s.interface;
   $("#ptpMsg").textContent = s.ptp_message || "";
   renderPtpStatus(s);
+  const sec = s.security || {};
+  $("#secLevel").innerHTML = Object.entries(sec.levels || {}).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
+  $("#secListen").innerHTML = Object.entries(sec.listen_options || {}).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
+  $("#secLevel").value = sec.remote_control; $("#secListen").value = sec.listen;
   $("#libList").innerHTML = s.libraries.map(l => `<div>${l.available ? "✓" : "✗"} <b>${esc(l.name)}</b> <span class="mute">${esc(l.path)}</span></div>`).join("") || `<span class="mute">None</span>`;
 }
 function renderPtpStatus(s) {
@@ -402,6 +415,14 @@ $("#nodeSave").onclick = async () => {
     const r = await call("PATCH", "/settings", {node: {label: $("#nodeLabel").value, register_to: $("#regTo").value, registry_url: $("#regUrl").value}, interface: $("#iface").value});
     $("#nodeMsg").textContent = r.restart_needed ? "Saved. Restart the container to apply." : "Saved.";
   } catch (err) { $("#nodeMsg").textContent = err.message; }
+};
+$("#secSave").onclick = async () => {
+  const lvl = $("#secLevel").value;
+  if (lvl !== "all" && !confirm("After this, nothing but stream connections can be changed from other machines — including this page, unless it runs on the server itself. Continue?")) return;
+  try {
+    await call("PATCH", "/settings", {security: {remote_control: lvl, listen: $("#secListen").value}});
+    $("#secMsg").textContent = "Saved.";
+  } catch (err) { $("#secMsg").textContent = err.message; }
 };
 $("#libSave").onclick = async () => {
   const libs = $("#libExtra").value.split("\n").map(l => l.trim()).filter(Boolean).map(l => { const m = l.split("="); return m.length > 1 ? {name: m[0].trim(), path: m.slice(1).join("=").trim()} : {name: "", path: l}; });

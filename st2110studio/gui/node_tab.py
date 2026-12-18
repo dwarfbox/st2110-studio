@@ -4,6 +4,7 @@ from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
                                QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
+from ..security import LEVEL_TEXT, LISTEN_TEXT
 from ..util import ring_log
 
 
@@ -42,6 +43,39 @@ class NodeTab(QWidget):
         f.addRow(save, self.saved)
         top.addWidget(g, 1)
 
+        a = QGroupBox("Access from other machines")
+        av = QVBoxLayout(a)
+        af = QFormLayout()
+        pol = studio.policy
+        self.sec_level = QComboBox()
+        for k, t in LEVEL_TEXT.items():
+            self.sec_level.addItem(t, k)
+        self.sec_level.setCurrentIndex(max(0, self.sec_level.findData(pol.level)))
+        self.sec_listen = QComboBox()
+        for k, t in LISTEN_TEXT.items():
+            self.sec_listen.addItem(t, k)
+        self.sec_listen.setCurrentIndex(max(0, self.sec_listen.findData(pol.listen)))
+        self.sec_origins = QLineEdit(", ".join(self.cfg.data.get("security", {}).get("trusted_origins") or []))
+        self.sec_origins.setPlaceholderText("none (e.g. http://controller:8080)")
+        af.addRow("Remote control", self.sec_level)
+        af.addRow("Answer on", self.sec_listen)
+        af.addRow("Trusted web origins", self.sec_origins)
+        av.addLayout(af)
+        note = QLabel("This computer can always change everything; web pages from other sites never can, unless "
+                      "listed as trusted. Other nodes can always register with the built-in registry. With "
+                      "\"connect streams only\", NMOS controllers can connect your senders and receivers but "
+                      "not reroute your audio channels or change settings.")
+        note.setWordWrap(True)
+        note.setStyleSheet("color: gray")
+        av.addWidget(note)
+        row = QHBoxLayout()
+        sec_save = QPushButton("Save")
+        sec_save.clicked.connect(self.save_security)
+        self.sec_saved = QLabel()
+        row.addWidget(sec_save)
+        row.addWidget(self.sec_saved, 1)
+        av.addLayout(row)
+
         s = QGroupBox("Status")
         sf = QFormLayout(s)
         self.st = {}
@@ -51,7 +85,10 @@ class NodeTab(QWidget):
             lab.setWordWrap(True)
             sf.addRow(t, lab)
             self.st[k] = lab
-        top.addWidget(s, 1)
+        right = QVBoxLayout()
+        right.addWidget(a)
+        right.addWidget(s, 1)
+        top.addLayout(right, 1)
         v.addLayout(top)
 
         lg = QGroupBox("Log")
@@ -77,6 +114,19 @@ class NodeTab(QWidget):
         self.cfg.save()
         self.studio.node.mark_dirty()
         self.saved.setText("Saved. Restart the app to apply port/registry changes." if restart else "Saved.")
+
+    def save_security(self):
+        origins = [o.strip().rstrip("/") for o in self.sec_origins.text().replace(" ", ",").split(",") if o.strip()]
+        bad = [o for o in origins if not o.startswith(("http://", "https://"))]
+        if bad:
+            self.sec_saved.setText(f"Not saved: origins must start with http:// or https:// ({bad[0]})")
+            return
+        with self.cfg.lock:
+            sec = self.cfg.data.setdefault("security", {})
+            sec.update(remote_control=self.sec_level.currentData(), listen=self.sec_listen.currentData(),
+                       trusted_origins=origins)
+            self.cfg.save()
+        self.sec_saved.setText("Saved. Applies immediately.")
 
     def refresh(self):
         node = self.studio.node

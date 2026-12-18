@@ -72,7 +72,7 @@ kernel TAI offset, and a polkit rule so the app can control those services witho
 
 | Tab | What it does |
 |---|---|
-| **Streams** | Every sender and receiver, with live network stats for audio streams: packet loss, RFC 3550 jitter, wander and drift of the arrival time, and transit time against PTP. Add video receivers here (they open a viewer window). Add audio senders (1–8 ch, L24/L16, 48 kHz, 1 ms) and ancillary senders (ATC timecode from local time + optional text, 23.98–60 fps). Add receivers and connect them from an SDP, a local sender or the controller. Ancillary receivers have a live monitor (timecode, DID/SDID log). |
+| **Streams** | Every sender and receiver, with dropped packets (audio streams and video receivers: count, share and current rate) and live network stats for audio streams: RFC 3550 jitter, wander and drift of the arrival time, and transit time against PTP. Add video receivers here (they open a viewer window). Add audio senders (1–8 ch, L24/L16, 48 kHz, 1 ms) and ancillary senders (ATC timecode from local time + optional text, 23.98–60 fps). Add receivers and connect them from an SDP, a local sender or the controller. Ancillary receivers have a live monitor (timecode, DID/SDID log). |
 | **Media** | Media sources on this computer or on a media server: test pattern, file player, screen capture (Wayland portal), webcam/capture card. Each sends ST 2110-20/-22 video and/or -30 audio. Pick a format: its bandwidth is shown against your link speed. Players have a queue, repeat/shuffle, and a library browser for the server's shares. **Watch / listen here** connects this computer's receivers, opens the video and plays the sound on the default output. **Find servers** lists media servers in the NMOS registry. |
 | **PTP** | Interface, role (Off / Follower / Auto / Leader), profile (ST 2059-2, AES67, default), domain, priorities. Live port state, grandmaster, offset, path delay. Table of all grandmasters on the network with "Follow selected". |
 | **Channel Mapping (IS-08)** | Route any input channel to any output channel, in a node graph (drag between ports) or a list. Inputs: receivers, NMOS-discovered senders, every sound card / USB interface / Bluetooth capture device, and the *monitor* of every playback device (what it is playing). Outputs: senders, NMOS-discovered receivers and every playback device. Applied as PipeWire links and kept in place when streams restart or devices are re-plugged. |
@@ -142,15 +142,48 @@ the link speed (`/sys/class/net/*/speed`) next to each choice and warns when a s
   activation), Channel Mapping API v1.0, Registration + Query API v1.3 with WebSocket subscriptions,
   mDNS adverts/discovery (`_nmos-node`, `_nmos-register`, `_nmos-query`). HTTP port 8870 by default.
 
+## Access and security
+
+NMOS has no login here (IS-10/BCP-003 and HTTPS aren't implemented), so the app limits who can
+change things instead. Settings live in the desktop app's **Node** tab and the media server's
+**Settings → Access**:
+
+* **Other web sites can't change anything.** Requests that change something are refused unless they
+  come from the app's own page (same origin) or an origin you list as trusted. Requests for a host
+  name that isn't this machine are refused too, which blocks DNS-rebinding tricks. Reading stays open,
+  as NMOS tools expect.
+* **Remote control** decides what other machines may change:
+  * *connect streams (IS-05) only*: the desktop default. NMOS controllers can connect your senders
+    and receivers, but not reroute your audio channels (IS-08), touch media sources or change settings.
+  * *everything*: the media server's default, so its web UI works from other machines.
+  * *nothing*.
+
+  This machine itself can always change everything, and other nodes can always register with the
+  built-in registry.
+* **Answer on**: every network interface, or only the media interface (not Wi-Fi, a VPN or a
+  docker bridge).
+* The media server only accepts library folders inside its media mount (`/media` in the container).
+* Locked the server's web UI out? Set `REMOTE_CONTROL=all` on the container and restart it.
+
+Still: run it on a network you trust. Anyone who can reach it can read what it advertises and
+watch or listen to its streams, which is how ST 2110 multicast works. The PTP setup also lets your
+user control the PTP services without a password.
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
 ## Limits
+
+This is beta software. It has been tested on Arch Linux and in the Debian-based Docker image,
+mostly between copies of itself.
 
 * PTP uses software timestamping: expect accuracy of tens of microseconds, not the
   sub-microsecond accuracy of hardware timestamping. The interface must support software transmit
   timestamps (`ethtool -T`); many Wi-Fi drivers don't, and the app refuses to start PTP on them.
   Multicast over Wi-Fi also loses packets in bursts: use wired Ethernet for streams. A NIC with a PTP hardware clock (Intel i210/i225)
   would need ptp4l hardware mode + phc2sys, which isn't wired in yet.
-* Video: progressive 4:2:2 only (8/10-bit), BT.709 SDR. Packet pacing is the kernel's, not the
-  ST 2110-21 narrow model (TPW): fine for software receivers, maybe not for strict hardware ones.
+* Video: progressive 4:2:2 only (8/10-bit), BT.709 SDR. Packets are paced evenly at about 1.4x the
+  stream's average rate (streams up to 300 Mbit/s), not to the ST 2110-21 narrow model: fine for
+  software receivers, maybe not for strict hardware ones.
   JPEG XS needs GStreamer's SVT-JPEG-XS elements, which Arch and Debian don't ship yet; the app
   shows it as unavailable until they're installed.
 * Screen capture and webcam sources haven't been tested much on real hardware yet. Screen capture
@@ -158,18 +191,11 @@ the link speed (`/sys/class/net/*/speed`) next to each choice and warns when a s
 * Without real-time scheduling, audio can glitch under load. Distributions that grant it through
   the `pipewire` group (Debian, Ubuntu, Mint) need `sudo usermod -aG pipewire $USER` and a new
   login.
-* The media server's web UI and API have no login. Keep port 8870 on a trusted network.
 * Audio: 48 kHz only, 1 ms packets (ST 2110-30 Level A/B), up to 8 channels per stream.
 * Audio receivers join the multicast group without a source filter (any-source multicast).
-* No NMOS security (IS-10/BCP-003, HTTPS). Use on a trusted media network.
 * IS-04 v1.3 only.
-* Not yet checked against the AMWA NMOS Testing Tool or third-party controllers.
-
-## Security
-
-The NMOS APIs and the media server's web UI have no authentication, and the PTP setup lets your
-user control the PTP services without a password. Run it on a trusted media network. To report a
-vulnerability, see [SECURITY.md](SECURITY.md).
+* Not yet checked against the AMWA NMOS Testing Tool, third-party controllers or hardware devices.
+* No automated test suite yet.
 
 ## License
 

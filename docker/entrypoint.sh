@@ -21,5 +21,21 @@ cfg["ptp"]["domain"] = int(env("PTP_DOMAIN", "127"))
 json.dump(cfg, open(sys.argv[1], "w"), indent=2)
 PY
 fi
+# Every start: REMOTE_CONTROL / LISTEN, when set, override the access settings (a way back in
+# if the web UI was locked out by choosing a stricter remote-control level).
+if [ -n "$REMOTE_CONTROL" ] || [ -n "$LISTEN" ]; then
+    python3 - "$CFG" <<'PY'
+import json, os, sys
+p = sys.argv[1]
+cfg = json.load(open(p)) if os.path.exists(p) else {}
+sec = cfg.setdefault("security", {})
+rc, ls = os.environ.get("REMOTE_CONTROL"), os.environ.get("LISTEN")
+if rc in ("none", "connections", "all"):
+    sec["remote_control"] = rc
+if ls in ("all", "media"):
+    sec["listen"] = ls
+json.dump(cfg, open(p, "w"), indent=2)
+PY
+fi
 echo "GStreamer: $(gst-inspect-1.0 --version | sed -n 2p)"
 exec python3 -s -m st2110studio --server ${VERBOSE:+-v} "$@"

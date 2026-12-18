@@ -21,4 +21,5 @@
   <Config Name="PTP domain" Target="PTP_DOMAIN" Default="127" Mode="" Description="127 for SMPTE ST 2059-2." Type="Variable" Display="advanced" Required="false" Mask="false">127</Config>
   <Config Name="Network interface" Target="INTERFACE" Default="" Mode="" Description="Leave empty to use the interface of the default route (usually br0)." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
   <Config Name="Web/NMOS port" Target="HTTP_PORT" Default="8870" Mode="" Description="HTTP port for the web UI and NMOS APIs (host networking: pick a free port)." Type="Variable" Display="advanced" Required="false" Mask="false">8870</Config>
+  <Config Name="Remote control (override)" Target="REMOTE_CONTROL" Default="" Mode="" Description="Leave empty to use the setting in the web UI. all = other machines may change everything (the default); connections = only stream connections (IS-05); none = nothing. Set to all to get back in if you locked the web UI out." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
 </Container>

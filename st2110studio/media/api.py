@@ -9,6 +9,7 @@ import os
 
 from ..httpd import HttpError, Response
 from ..ptp import MODES, PROFILES
+from ..security import LEVEL_TEXT as SEC_LEVELS, LISTEN_TEXT as SEC_LISTEN
 from ..util import list_interfaces
 from . import formats as vf
 from .library import Library
@@ -243,7 +244,10 @@ class MediaApi:
                 "ptp_status": {k: st.get(k) for k in ("service", "port_state", "gm_identity", "clock_identity",
                                                       "master_offset_ns", "locked", "is_gm", "setup")},
                 "ptp_message": getattr(self, "_ptp_msg", ""),
-                "libraries": self.library.libraries()}
+                "libraries": self.library.libraries(),
+                "security": {"remote_control": self.studio.policy.level, "listen": self.studio.policy.listen,
+                             "trusted_origins": list(self.cfg.data.get("security", {}).get("trusted_origins") or []),
+                             "levels": SEC_LEVELS, "listen_options": SEC_LISTEN}}
 
     def _patch_settings(self, body=None, **_):
         b = body if isinstance(body, dict) else {}
@@ -261,10 +265,34 @@ class MediaApi:
                 raise HttpError(400, "unknown interface")
             self.cfg.data["interface"] = b["interface"]
             restart = True
+        if "security" in b:
+            sec, cur = b["security"] or {}, self.cfg.data.setdefault("security", {})
+            if "remote_control" in sec:
+                if sec["remote_control"] not in SEC_LEVELS:
+                    raise HttpError(400, "remote_control must be none, connections or all")
+                cur["remote_control"] = sec["remote_control"]
+            if "listen" in sec:
+                if sec["listen"] not in SEC_LISTEN:
+                    raise HttpError(400, "listen must be all or media")
+                cur["listen"] = sec["listen"]
+            if "trusted_origins" in sec:
+                t = sec["trusted_origins"]
+                if not isinstance(t, list) or not all(isinstance(x, str) and x.startswith(("http://", "https://"))
+                                                      for x in t):
+                    raise HttpError(400, "trusted_origins must be a list of http(s)://host[:port]")
+                cur["trusted_origins"] = [x.rstrip("/") for x in t]
         if "libraries" in b:
             libs = b["libraries"]
             if not isinstance(libs, list) or not all(isinstance(x, dict) and x.get("path") for x in libs):
                 raise HttpError(400, "libraries must be [{name, path}]")
+            root = os.environ.get("ST2110_MEDIA_DIR")
+            if root:
+                # only folders under the media mount: a library can't expose /config or the system
+                real_root = os.path.realpath(root)
+                for x in libs:
+                    rp = os.path.realpath(x["path"])
+                    if rp != real_root and not rp.startswith(real_root.rstrip("/") + "/"):
+                        raise HttpError(400, f"library folders must be inside {root} ({x['path']} is not)")
             self.cfg.data["libraries"] = [{"name": x.get("name") or "", "path": x["path"]} for x in libs]
         if "ptp" in b:
             p = b["ptp"]

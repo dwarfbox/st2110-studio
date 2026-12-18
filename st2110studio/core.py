@@ -3,6 +3,7 @@ import fcntl
 import logging
 import os
 
+from .security import AccessPolicy
 from . import audio as _audio
 from .config import Config
 from .engine import Engine
@@ -48,7 +49,8 @@ class Studio:
         else:
             self.engine = Engine(self.cfg)
         self.router = Router()
-        self.server = Server(int(self.cfg["node"]["http_port"]), self.router)
+        self.policy = AccessPolicy(self.cfg, iface=lambda: self.engine.iface, server_mode=server)
+        self.server = Server(int(self.cfg["node"]["http_port"]), self.router, self.policy)
         port = self.server.port
         self.node = NmosNode(self.engine, self.cfg, port)
         self.is05 = ConnectionApi(self.engine)
