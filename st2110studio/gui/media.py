@@ -7,7 +7,7 @@ import urllib.parse
 import urllib.request
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QBrush, QImage, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMessageBox, QPushButton, QSlider, QSplitter, QVBoxLayout,
@@ -647,16 +647,27 @@ class MediaTab(QWidget):
         self.shuffle.setChecked(bool(p.get("shuffle")))
         self.autoplay.setChecked(bool(p.get("autoplay_folder", True)))
         titles = [f"{i + 1}. {it.get('title') or os.path.basename(it.get('path', ''))}" for i, it in enumerate(p["queue"])]
-        if [self.queue.item(i).text() for i in range(self.queue.count())] != titles:
+        shown = [self.queue.item(i).text().removeprefix("▶ ").removeprefix("⏸ ") for i in range(self.queue.count())]
+        if shown != titles:
             row = self.queue.currentRow()
             self.queue.clear()
             self.queue.addItems(titles)
             self.queue.setCurrentRow(min(row, len(titles) - 1))
+        # the track that's playing (or paused) gets a soft tint, ▶ and bold, apart from the selection
+        live = p["state"] in ("playing", "paused")
+        tint = self.queue.palette().highlight().color()
+        tint.setAlpha(55)
         for i in range(self.queue.count()):
             it = self.queue.item(i)
+            now = live and i == p["index"]
             fnt = it.font()
-            fnt.setBold(i == p["index"] and p["state"] in ("playing", "paused"))
+            fnt.setBold(now)
             it.setFont(fnt)
+            it.setBackground(QBrush(tint) if now else QBrush())
+            base = titles[i]
+            want = ("▶ " if p["state"] == "playing" else "⏸ ") + base if now else base
+            if it.text() != want:
+                it.setText(want)
 
     @staticmethod
     def _t(s):

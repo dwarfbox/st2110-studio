@@ -43,7 +43,8 @@ select,input[type=text],input[type=number]{background:var(--panel);border:1px so
 .q{max-height:260px;overflow:auto;border:1px solid var(--line);border-radius:6px;margin-top:8px}
 .q div{display:flex;gap:8px;padding:5px 8px;border-bottom:1px solid var(--line);cursor:pointer;align-items:center}
 .q div:last-child{border-bottom:0}
-.q div.cur{background:var(--acc2);font-weight:600}
+.q div.cur{background:var(--acc2);font-weight:600;box-shadow:inset 3px 0 var(--acc)}
+.q div:not(.cur):hover{background:color-mix(in srgb,var(--acc2) 45%,transparent)}
 .q div span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .q div button{border:0;background:none;color:var(--mute);cursor:pointer;font-size:15px}
 .senders{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:12px;color:var(--mute);margin-top:8px}
@@ -189,7 +190,8 @@ function playerCard(src) {
   const p = src.player, cur = p.queue[p.index];
   const playing = p.state === "playing";
   const pct = p.duration ? Math.min(100, 100 * p.position / p.duration) : 0;
-  const q = p.queue.map((it, i) => `<div data-i="${i}" class="${i === p.index ? "cur" : ""}"><span title="${esc(it.rel || it.path)}">${i + 1}. ${esc(it.title || it.path)}</span><button data-rm="${i}" title="Remove">×</button></div>`).join("");
+  const live = p.state === "playing" || p.state === "paused";
+  const q = p.queue.map((it, i) => { const now = live && i === p.index; return `<div data-i="${i}" class="${now ? "cur" : ""}"><span title="${esc(it.rel || it.path)}">${now ? (playing ? "▶ " : "⏸ ") : ""}${i + 1}. ${esc(it.title || it.path)}</span><button data-rm="${i}" title="Remove">×</button></div>`; }).join("");
   const v = src.video, a = src.audio;
   const isTarget = S.target === src.id;
   return `<div class="card ${isTarget ? "target" : ""}" data-g="${src.id}">
